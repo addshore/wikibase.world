@@ -8,7 +8,7 @@ https://wikibase.world/wiki/Special:Contributions/Addbot
 
 | Workflow | Purpose | Schedule | Trigger |
 | --- | --- | --- | --- |
-| [Snapshot pilot](docs/snapshot.md) | Read-only software and statistics scrape | None | Manual / bounded PR smoke test |
+| [Snapshot pilot](docs/snapshot.md) | Read-only software and statistics scrape | None | Manual / bounded pilot smoke test |
 | Rewrite Wiki Import | Discover/import Cloud, Google, Miraheze, or a URL list | None | Manual |
 | Rewrite Wiki Sync | Synchronize existing Wikibase World items | None | Manual |
 | Test / Lint | Validate the repository | None | Push / pull request |

@@ -46,7 +46,7 @@ fields. Multiple, qualified, sourced or non-normal-rank claims are flagged
 rather than replaced. No claims are deleted. A failed scrape is not evidence
 that a wiki has permanently closed.
 
-The Action runs only manually or as a bounded smoke test when this code
-changes in a pull request. No scheduled run or write access is enabled.
+The Action runs manually or as a bounded smoke test on the pilot branch
+or when this code changes in a pull request. No scheduled run or write access is enabled.
 The workflow attaches the JSONL plan; agree update frequency and numeric
 thresholds before implementing writes.

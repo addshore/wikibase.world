@@ -1,6 +1,9 @@
 name: Snapshot pilot
 
 on:
+  # Smoke test on the pilot branch; not a production schedule.
+  push:
+    branches: [ addbot-snapshot-pilot ]
   workflow_dispatch:
     inputs:
       items:
