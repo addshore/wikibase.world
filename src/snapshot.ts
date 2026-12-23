@@ -18,7 +18,18 @@ const UA = 'WikibaseWorld-Addbot-Snapshot/1.0 (https://github.com/addshore/wikib
 async function request(api: URL, params: Query, fetchImpl: typeof fetch): Promise<ApiResponse> {
     const url = new URL(api);
     url.search = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', ...params }).toString();
-    const response = await fetchImpl(url, { signal: AbortSignal.timeout(25_000), headers: { 'User-Agent': UA } });
+    const get = () => fetchImpl(url, { signal: AbortSignal.timeout(25_000), headers: { 'User-Agent': UA } });
+    let response = await get();
+    // Registry requests are central to the job; a transient overload should not
+    // end a large run. Never retry a forbidden request or a write.
+    if (api.hostname === 'wikibase.world' && [429, 502, 503, 504].includes(response.status)) {
+        const retryAfter = response.headers.get('retry-after');
+        const delay = retryAfter === null ? 5_000 : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+        if (Number.isFinite(delay) && delay <= 30_000) {
+            await new Promise(resolve => setTimeout(resolve, Math.max(delay, 5_000)));
+            response = await get();
+        }
+    }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     if (response.url && new URL(response.url).hostname !== api.hostname) throw new Error('Redirected to a different host');
     const data = await response.json() as ApiResponse;
@@ -169,7 +180,31 @@ export function targetFromEntity(id: string, claims: Claims): TargetWiki | undef
     return { id, site: sites[0], claims };
 }
 
-/** Explicit IDs deliberately avoid a full scan for pilot runs. */
+/** Enumerate existing item pages without SPARQL, excluding redirects. */
+export async function discoverItemIds(api: URL, fetchImpl: typeof fetch = globalThis.fetch): Promise<string[]> {
+    const info = await request(api, { meta: 'siteinfo', siprop: 'namespaces' }, fetchImpl);
+    const namespace = parseSiteinfo(info.query ?? {}).itemNamespace;
+    if (namespace === undefined) throw new Error('Registry has no item namespace');
+    const ids = new Set<string>();
+    const seen = new Set<string>();
+    let continuation: Query = {};
+    do {
+        const page = await request(api, { list: 'allpages', apnamespace: String(namespace), aplimit: 'max', apfilterredir: 'nonredirects', ...continuation }, fetchImpl);
+        if (!Array.isArray(page.query?.allpages)) throw new Error('Incomplete registry enumeration');
+        for (const entry of page.query.allpages) {
+            const id = text(record(entry).title)?.match(/(?:^|:)(Q[1-9]\d*)$/)?.[1];
+            if (id) ids.add(id);
+        }
+        continuation = page.continue ?? {};
+        if (continuation.apcontinue) {
+            if (seen.has(continuation.apcontinue)) throw new Error('Repeated registry continuation');
+            seen.add(continuation.apcontinue);
+        }
+    } while (continuation.apcontinue);
+    return [...ids].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+}
+
+/** Read explicit batches of registry entities, excluding redirects and ambiguous URLs. */
 export async function loadTargets(api: URL, ids: string[], fetchImpl: typeof fetch = globalThis.fetch): Promise<TargetWiki[]> {
     const targets: TargetWiki[] = [];
     for (let i = 0; i < ids.length; i += 50) {

@@ -1,18 +1,15 @@
-name: Snapshot pilot
+name: Wikibase snapshots
 
 on:
-  # Smoke test on the pilot branch; not a production schedule.
-  push:
-    branches: [ addbot-snapshot-pilot ]
   workflow_dispatch:
     inputs:
       items:
-        description: Comma-separated Wikibase World item IDs (1–25)
+        description: "'all' or comma-separated Wikibase World item IDs (1–25)"
         required: true
-        default: 'Q1,Q13,Q24,Q371'
+        default: 'all'
         type: string
       write:
-        description: Apply approved pilot updates (Q24 and Q371 only)
+        description: Apply existing-claim updates as Addbot
         required: false
         default: false
         type: boolean
@@ -21,10 +18,8 @@ on:
     paths:
       - '.github/workflows/snapshot.yml'
       - 'cmd/snapshot.ts'
-      - 'src/snapshot.ts'
-      - 'src/snapshot-write.ts'
-      - 'test/snapshot.test.ts'
-      - 'test/snapshot-write.test.ts'
+      - 'src/snapshot*.ts'
+      - 'test/snapshot*.test.ts'
       - 'package.json'
       - 'package-lock.json'
 
@@ -32,59 +27,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: wikibase-world-snapshot-pilot
+  group: wikibase-world-snapshot
   cancel-in-progress: false
 
 jobs:
-  snapshot:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
-      - name: Install dependencies
-        run: npm ci
-      - name: Test snapshot scraper
-        run: |
-          npm run typecheck
-          node --import tsx --test test/snapshot*.test.ts
-      - name: Scrape selected wikis (read-only)
-        env:
-          SNAPSHOT_ITEMS: ${{ inputs.items || 'Q1,Q13,Q24,Q371' }}
-        run: |
-          set -o pipefail
-          node --import tsx cmd/snapshot.ts --items="$SNAPSHOT_ITEMS" | tee snapshot.jsonl
-      - name: Summarize snapshot results
-        if: always()
-        run: |
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          if (!fs.existsSync('snapshot.jsonl')) process.exit(0);
-          const rows = fs.readFileSync('snapshot.jsonl', 'utf8').split('\n').filter(Boolean).map(JSON.parse);
-          let result = '## Snapshot pilot (read-only)\n\n| Item | Fields | Requests | Changes proposed |\n|---|---:|---:|---:|\n';
-          for (const row of rows) {
-            const changes = (row.changes || []).filter(c => ['add', 'update'].includes(c.action)).length;
-            result += '| ' + row.id + ' | ' + Object.keys(row.values || {}).length + '/10 | ' + (row.requests ?? '—') + ' | ' + changes + ' |\n';
-          }
-          result += '\nNo Wikibase edits were made. Download the JSONL artifact for full details.\n';
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, result);
-          JS
-      - name: Upload snapshot plan
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: snapshot-plan
-          path: snapshot.jsonl
-          retention-days: 14
-          if-no-files-found: ignore
-
-  write-pilot:
-    # Write credentials are available only to an explicit manual write run.
-    if: github.repository == 'addshore/wikibase.world' && github.event_name == 'workflow_dispatch' && inputs.write == true
-    needs: snapshot
+  tests:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -94,19 +41,57 @@ jobs:
           node-version: '20'
           cache: npm
       - run: npm ci
-      - name: Update existing unprotected snapshot values
+      - run: |
+          npm run typecheck
+          npm run lint
+          node --import tsx --test test/snapshot*.test.ts
+
+  snapshot:
+    needs: tests
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - name: Collect or update Wikibase snapshots
         env:
-          TARGET_WIKIBASE_USERNAME: ${{ secrets.WORLD_USERNAME }}
-          TARGET_WIKIBASE_PASSWORD: ${{ secrets.WORLD_PASSWORD }}
           SNAPSHOT_ITEMS: ${{ inputs.items }}
+          SNAPSHOT_WRITE: ${{ inputs.write }}
+          TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
+          TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
-          node --import tsx cmd/snapshot.ts --items="$SNAPSHOT_ITEMS" --write | tee snapshot-write.jsonl
-      - name: Upload verified write results
+          args=()
+          if [[ "$SNAPSHOT_ITEMS" == "all" ]]; then
+            args+=(--all)
+          else
+            args+=(--items="$SNAPSHOT_ITEMS")
+          fi
+          if [[ "$SNAPSHOT_WRITE" == "true" ]]; then
+            args+=(--write)
+          fi
+          node --import tsx cmd/snapshot.ts "${args[@]}" | tee snapshot.jsonl
+      - name: Summarize results
         if: always()
-        uses: actions/upload-artifact@v4
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          if (!fs.existsSync('snapshot.jsonl')) process.exit(0);
+          const rows = fs.readFileSync('snapshot.jsonl', 'utf8').split('\n').filter(Boolean).map(JSON.parse);
+          const successful = rows.filter(r => r.status === 'ok');
+          const edited = successful.filter(r => r.result?.written > 0);
+          const counts = ['ok', 'ineligible', 'skipped', 'write-failed'].map(s => `- ${s}: ${rows.filter(r => r.status === s).length}`).join('\n');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Wikibase snapshots\n${counts}\n- Edited items: ${edited.length}\n- Updated statements: ${edited.reduce((sum, r) => sum + r.result.written, 0)}\n\nSee JSONL artifact for full results.\n`);
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: snapshot-write-result
-          path: snapshot-write.jsonl
+          name: snapshot-results
+          path: snapshot.jsonl
           retention-days: 14
           if-no-files-found: ignore

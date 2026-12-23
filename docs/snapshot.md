@@ -1,6 +1,6 @@
-# Addbot snapshot pilot
+# Addbot Wikibase snapshots
 
-Collect current Wikibase software and statistics. Dry-run is the default; the guarded write pilot can update only Q24 and Q371.
+Collect current Wikibase software and statistics. Dry-run is the default; explicitly enabled writes update existing snapshot claims on all eligible Wikibases or selected items.
 This job is independent of the legacy scripts and general synchronizer.
 
 - [GitHub Actions definition](../.github/workflows/snapshot.yml) and [workflow runs](https://github.com/addshore/wikibase.world/actions/workflows/snapshot.yml)
@@ -26,12 +26,12 @@ npm ci
 npm run snapshot -- --items=Q1,Q13,Q24,Q371
 ```
 
-The pilot accepts up to 25 explicitly selected Wikibase World IDs per run.
+Use `--all` to enumerate the registry's non-redirect item pages; alternatively select up to 25 explicit IDs.
 It reads current claims using the Action API (`wbgetentities`), requiring an
 item describing a Wikibase (P3) and one unambiguous, non-deprecated P1 URL.
 No SPARQL endpoint or credentials are involved in dry-run mode.
 
-For each wiki, it finds the likely Action API path without following a
+External wiki requests allow only public HTTP(S) addresses, pin DNS resolutions, and follow only same-host redirects. For each wiki, it finds the likely Action API path without following a
 cross-host redirect or falling back from a nested installation to another
 wiki on the host. It requests `siteinfo` (general, statistics, namespaces),
 then combines the first property page and latest new-item recent change
@@ -46,19 +46,20 @@ fields. Multiple, qualified, sourced or non-normal-rank claims are flagged
 rather than replaced. No claims are deleted. A failed scrape is not evidence
 that a wiki has permanently closed.
 
-The Action runs manually or as a bounded smoke test on the pilot branch
-or when this code changes in a pull request. No scheduled run is enabled.
-The workflow attaches the JSONL plan.
+The Action runs manually on main, with an explicit write checkbox. Pull
+requests run tests only. No schedule is enabled. The workflow attaches a
+JSONL artifact including skipped/failed items and edits. Four scrapes run
+concurrently; writes are serial and paced.
 
-## Guarded write pilot
+## Guarded writes
 
 The write step uses the existing Actions secrets `WORLD_USERNAME` and
-`WORLD_PASSWORD` as Addbot, only against Wikibase World, and only on Q24
-and Q371. The first pilot updates existing ordinary statements in one
-atomic edit per item, with a fresh revision check and `baserevid` to
-detect competing edits. It does not add or delete claims or overwrite
-sourced, qualified, multi-value, non-normal-rank or unusual quantity claims.
-No credentials are provided to the read-only workflow or pull requests.
-Write runs require the explicit manual write input. No automatic
-schedule is enabled. Review the write result and agree update frequency
-and numeric thresholds before expanding the pilot.
+`WORLD_PASSWORD` as Addbot, only against Wikibase World. It updates existing
+ordinary statements in one atomic edit per item, with a fresh revision
+check and `baserevid` to detect competing edits. It does not add or delete
+claims or overwrite sourced, qualified, multi-value, non-normal-rank or
+unusual quantity claims. Unreachable wikis are skipped. An uncertain
+write stops the run; inspect history before rerunning. No credentials are
+provided to pull requests or read-only runs.
+
+Select `all` and check `write` in the Actions workflow to run the full job.

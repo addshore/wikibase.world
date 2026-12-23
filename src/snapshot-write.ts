@@ -14,7 +14,6 @@ type RawClaim = {
     };
 };
 const stringProperties = new Set(['P57', 'P68', 'P69', 'P70']);
-export const PILOT_ITEMS = ['Q24', 'Q371'] as const;
 
 /** Build an atomic claim-only edit; never remove or clear any claim. */
 export function prepareSnapshotWrite(target: TargetWiki, observed: Observed): { changes: SnapshotChange[]; claims: RawClaim[] } {
@@ -93,7 +92,7 @@ export function createSnapshotWriter(username: string, password: string, instanc
             rawMode: true,
             baserevid: target.lastrevid,
             claims,
-        }, { summary: 'Update current software and statistics from the wiki Action API (snapshot pilot)' });
+        }, { summary: 'Update current software and statistics from the wiki Action API (snapshot)' });
         if (response.success !== 1 || response.entity?.id !== target.id || !response.entity.lastrevid) {
             throw new Error('Did not receive a confirmed entity revision; check history before retrying');
         }

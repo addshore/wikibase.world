@@ -90,3 +90,35 @@ describe('standalone snapshot', () => {
         assert.deepEqual(Object.fromEntries(result.map(r => [r.property, r.action])), { P57:'update', P58:'same', P59:'review', P60:'review', P61:'unavailable', P62:'add', P67:'review', P68:'unavailable', P69:'unavailable', P70:'unavailable' });
     });
 });
+
+describe('full registry discovery', () => {
+    it('uses the item namespace and follows allpages continuation, excluding redirect pages', async () => {
+        const { discoverItemIds } = await import('../src/snapshot.js');
+        const seen: URL[] = [];
+        const ids = await discoverItemIds(new URL('https://world.example/w/api.php'), async input => {
+            const url = new URL(String(input)); seen.push(url);
+            if (seen.length === 1) return respond({ query: fixture });
+            if (seen.length === 2) return respond({ query: { allpages: [{ title: 'Item:Q9' }, { title: 'Item:Q2' }] }, continue: { apcontinue: 'Q10', continue: '-||' } });
+            assert.equal(url.searchParams.get('apcontinue'), 'Q10');
+            return respond({ query: { allpages: [{ title: 'Item:Q10' }, { title: 'Item:Q2' }, { title: 'Item:Q5/Archive' }] } });
+        });
+        assert.deepEqual(ids, ['Q2', 'Q9', 'Q10']);
+        assert.equal(seen[1].searchParams.get('apnamespace'), '120');
+        assert.equal(seen[1].searchParams.get('apfilterredir'), 'nonredirects');
+    });
+    it('rejects incomplete enumeration', async () => {
+        const { discoverItemIds } = await import('../src/snapshot.js');
+        let n = 0;
+        await assert.rejects(discoverItemIds(new URL('https://world.example/w/api.php'), async () => ++n === 1 ? respond({ query: fixture }) : respond({ query: {} })), /Incomplete registry enumeration/);
+    });
+});
+
+describe('public snapshot network', () => {
+    it('rejects private, loopback, mapped or reserved addresses and nonpublic URLs', async () => {
+        const { isPublicAddress, validateSnapshotUrl } = await import('../src/snapshot-network.js');
+        for (const ip of ['127.0.0.1', '10.0.0.1', '169.254.169.254', '192.168.1.1', '::1', '::ffff:127.0.0.1', 'fc00::1', 'fe80::1', '2001:db8::1']) assert.equal(isPublicAddress(ip), false, ip);
+        for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) assert.equal(isPublicAddress(ip), true, ip);
+        for (const url of ['http://127.0.0.1/', 'http://[::1]/', 'http://localhost/', 'https://wiki.example:8080/', 'https://user:pwd@wiki.example/']) assert.throws(() => validateSnapshotUrl(new URL(url)));
+        assert.doesNotThrow(() => validateSnapshotUrl(new URL('https://wiki.example/')));
+    });
+});
