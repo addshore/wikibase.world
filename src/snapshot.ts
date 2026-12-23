@@ -7,12 +7,12 @@ type Claim = {
     rank?: string;
     qualifiers?: Record<string, unknown>;
     references?: unknown[];
-    mainsnak?: { snaktype?: string; datavalue?: { value?: unknown } };
+    mainsnak?: { snaktype?: string; datatype?: string; datavalue?: { value?: unknown } };
 };
 type Claims = Record<string, Claim[]>;
-export interface TargetWiki { id: string; site: string; claims: Claims }
+export interface TargetWiki { id: string; site: string; claims: Claims; lastrevid?: number }
 type Query = Record<string, string>;
-type ApiResponse = { error?: { info?: string }; query?: Record<string, unknown>; continue?: Query; entities?: Record<string, { id?: string; claims?: Claims; missing?: string }> };
+type ApiResponse = { error?: { info?: string }; query?: Record<string, unknown>; continue?: Query; entities?: Record<string, { id?: string; claims?: Claims; missing?: string; lastrevid?: number }> };
 const UA = 'WikibaseWorld-Addbot-Snapshot/1.0 (https://github.com/addshore/wikibase.world)';
 
 async function request(api: URL, params: Query, fetchImpl: typeof fetch): Promise<ApiResponse> {
@@ -174,12 +174,12 @@ export async function loadTargets(api: URL, ids: string[], fetchImpl: typeof fet
     const targets: TargetWiki[] = [];
     for (let i = 0; i < ids.length; i += 50) {
         const batch = ids.slice(i, i + 50);
-        const data = await request(api, { action: 'wbgetentities', ids: batch.join('|'), props: 'claims' }, fetchImpl);
+        const data = await request(api, { action: 'wbgetentities', ids: batch.join('|'), props: 'claims|info' }, fetchImpl);
         for (const id of batch) {
             const entity = data.entities?.[id];
             if (entity?.id !== id || entity.missing !== undefined || !entity.claims) continue;
             const target = targetFromEntity(id, entity.claims);
-            if (target) targets.push(target);
+            if (target) targets.push({ ...target, lastrevid: entity.lastrevid });
         }
     }
     return targets;

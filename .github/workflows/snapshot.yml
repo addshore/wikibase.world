@@ -11,13 +11,20 @@ on:
         required: true
         default: 'Q1,Q13,Q24,Q371'
         type: string
+      write:
+        description: Apply approved pilot updates (Q24 and Q371 only)
+        required: false
+        default: false
+        type: boolean
   pull_request:
     branches: [ main ]
     paths:
       - '.github/workflows/snapshot.yml'
       - 'cmd/snapshot.ts'
       - 'src/snapshot.ts'
+      - 'src/snapshot-write.ts'
       - 'test/snapshot.test.ts'
+      - 'test/snapshot-write.test.ts'
       - 'package.json'
       - 'package-lock.json'
 
@@ -43,7 +50,7 @@ jobs:
       - name: Test snapshot scraper
         run: |
           npm run typecheck
-          node --import tsx --test test/snapshot.test.ts
+          node --import tsx --test test/snapshot*.test.ts
       - name: Scrape selected wikis (read-only)
         env:
           SNAPSHOT_ITEMS: ${{ inputs.items || 'Q1,Q13,Q24,Q371' }}
@@ -71,5 +78,42 @@ jobs:
         with:
           name: snapshot-plan
           path: snapshot.jsonl
+          retention-days: 14
+          if-no-files-found: ignore
+
+  write-pilot:
+    # The push condition authorizes precisely one owner-triggered pilot; remove
+    # it after the run. Pull requests can never obtain the write credentials.
+    if: >-
+      github.repository == 'addshore/wikibase.world' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.write == true) ||
+       (github.event_name == 'push' &&
+        github.ref == 'refs/heads/addbot-snapshot-pilot' &&
+        github.actor == 'addshore' &&
+        github.event.head_commit.message == 'Run approved Q24 and Q371 write pilot'))
+    needs: snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - name: Update existing unprotected snapshot values
+        env:
+          TARGET_WIKIBASE_USERNAME: ${{ secrets.WORLD_USERNAME }}
+          TARGET_WIKIBASE_PASSWORD: ${{ secrets.WORLD_PASSWORD }}
+          SNAPSHOT_ITEMS: ${{ github.event_name == 'workflow_dispatch' && inputs.items || 'Q24,Q371' }}
+        run: |
+          set -o pipefail
+          node --import tsx cmd/snapshot.ts --items="$SNAPSHOT_ITEMS" --write | tee snapshot-write.jsonl
+      - name: Upload verified write results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-write-result
+          path: snapshot-write.jsonl
           retention-days: 14
           if-no-files-found: ignore
