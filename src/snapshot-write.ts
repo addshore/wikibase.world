@@ -59,6 +59,22 @@ export function prepareSnapshotWrite(target: TargetWiki, observed: Observed): { 
     return { changes, claims };
 }
 
+export async function verifySnapshotRevision(api: URL, target: TargetWiki, fetchImpl: typeof fetch = globalThis.fetch, sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))): Promise<void> {
+    const check = () => fetchImpl(api, { signal: AbortSignal.timeout(25_000), headers: { 'User-Agent': 'WikibaseWorld-Addbot-Snapshot/1.0 (https://github.com/addshore/wikibase.world)' } });
+    let before = await check();
+    if ([429, 502, 503, 504].includes(before.status)) {
+        const retryAfter = before.headers.get('retry-after');
+        const delay = retryAfter === null ? 5_000 : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+        if (Number.isFinite(delay) && delay <= 30_000) {
+            await sleep(Math.max(delay, 5_000));
+            before = await check();
+        }
+    }
+    if (!before.ok) throw new Error(`Unable to confirm current revision (HTTP ${before.status}); not writing`);
+    const current = (await before.json() as { entities?: Record<string, { id?: string; lastrevid?: number }> }).entities?.[target.id];
+    if (current?.id !== target.id || current.lastrevid !== target.lastrevid) throw new Error('Base revision changed; not writing');
+}
+
 export function createSnapshotWriter(username: string, password: string, instance = 'https://wikibase.world', wgScriptPath = 'w') {
     if (!username || !password) throw new Error('Missing snapshot write credentials');
     const edit = WBEdit({ instance, wgScriptPath, credentials: { username, password }, bot: true, maxlag: 5,
@@ -71,10 +87,7 @@ export function createSnapshotWriter(username: string, password: string, instanc
         // changes to the same statements that race with the POST.
         const api = new URL(instance.replace(/\/$/, '') + (wgScriptPath ? '/' + wgScriptPath : '') + '/api.php');
         api.search = new URLSearchParams({ action: 'wbgetentities', ids: target.id, props: 'info', format: 'json' }).toString();
-        const before = await fetch(api, { signal: AbortSignal.timeout(25_000), headers: { 'User-Agent': 'WikibaseWorld-Addbot-Snapshot/1.0 (https://github.com/addshore/wikibase.world)' } });
-        if (!before.ok) throw new Error('Unable to confirm current revision; not writing');
-        const current = (await before.json() as { entities?: Record<string, { id?: string; lastrevid?: number }> }).entities?.[target.id];
-        if (current?.id !== target.id || current.lastrevid !== target.lastrevid) throw new Error('Base revision changed; not writing');
+        await verifySnapshotRevision(api, target);
         const response = await edit.entity.edit({
             id: target.id,
             rawMode: true,

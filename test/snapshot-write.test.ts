@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { describe, it } from 'node:test';
-import { prepareSnapshotWrite } from '../src/snapshot-write.js';
+import { prepareSnapshotWrite, verifySnapshotRevision } from '../src/snapshot-write.js';
 const target = { id: 'Q24', site: 'https://example.org/', lastrevid: 100, claims: {} };
 const claim = (property: string, value: unknown, datatype: 'quantity' | 'string', extra = {}) => ({
     id: 'Q24$' + property, rank: 'normal', mainsnak: { snaktype: 'value', datatype, datavalue: { value } }, ...extra,
@@ -34,5 +34,25 @@ describe('guarded snapshot writer', () => {
     it('does nothing on identical replay or an unavailable observation', () => {
         const result = prepareSnapshotWrite({ ...target, claims: { P57: [claim('P57', '1.43', 'string')] } }, { P57: '1.43' });
         assert.deepEqual(result.claims, []);
+    });
+});
+
+
+describe('revision preflight', () => {
+    const api = new URL('https://wikibase.world/w/api.php');
+    const good = () => new Response(JSON.stringify({ entities: { Q24: { id: 'Q24', lastrevid: 100 } } }));
+    it('retries a rate limit once after its Retry-After', async () => {
+        let calls = 0;
+        const delays: number[] = [];
+        await verifySnapshotRevision(api, target, async () => ++calls === 1 ? new Response('', { status: 429, headers: { 'retry-after': '8' } }) : good(), async ms => { delays.push(ms); });
+        assert.equal(calls, 2); assert.deepEqual(delays, [8000]);
+    });
+    it('does not retry a forbidden request', async () => {
+        let calls = 0;
+        await assert.rejects(verifySnapshotRevision(api, target, async () => { calls++; return new Response('', { status: 403 }); }, async () => {}), /HTTP 403/);
+        assert.equal(calls, 1);
+    });
+    it('rejects a stale revision before any write', async () => {
+        await assert.rejects(verifySnapshotRevision(api, { ...target, lastrevid: 99 }, async () => good(), async () => {}), /Base revision changed/);
     });
 });
