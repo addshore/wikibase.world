@@ -8,9 +8,14 @@ https://wikibase.world/wiki/Special:Contributions/Addbot
 
 | Workflow | Purpose | Schedule | Trigger |
 | --- | --- | --- | --- |
+| [Wikibase snapshots](docs/snapshot.md) | Software and statistics scrape (dry-run by default) | None | Manual (all or explicit IDs) |
 | Rewrite Wiki Import | Discover/import Cloud, Google, Miraheze, or a URL list | None | Manual |
 | Rewrite Wiki Sync | Synchronize existing Wikibase World items | None | Manual |
 | Test / Lint | Validate the repository | None | Push / pull request |
+
+## Wikibase snapshots
+
+A standalone scrape of ten current software and statistics properties, dry-run by default. See the [job documentation](docs/snapshot.md) and [GitHub Actions workflow](.github/workflows/snapshot.yml). It does not use the rewrite or legacy sync pipelines.
 
 ## Rewrite
 

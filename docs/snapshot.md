@@ -1,0 +1,65 @@
+# Addbot Wikibase snapshots
+
+Collect current Wikibase software and statistics. Dry-run is the default; explicitly enabled writes update existing snapshot claims on all eligible Wikibases or selected items.
+This job is independent of the legacy scripts and general synchronizer.
+
+- [GitHub Actions definition](../.github/workflows/snapshot.yml) and [workflow runs](https://github.com/addshore/wikibase.world/actions/workflows/snapshot.yml)
+- [CLI entry point](../cmd/snapshot.ts), [scraper and planner](../src/snapshot.ts), [guarded writer](../src/snapshot-write.ts), [scraper tests](../test/snapshot.test.ts), [writer tests](../test/snapshot-write.test.ts)
+
+| Property | Source field |
+| --- | --- |
+| [P57 – MediaWiki version](https://wikibase.world/wiki/Property:P57) | siteinfo general.generator |
+| [P58 – number of properties](https://wikibase.world/wiki/Property:P58) | allpages in the property namespace |
+| [P59 – number of edits](https://wikibase.world/wiki/Property:P59) | siteinfo statistics.edits |
+| [P60 – number of users](https://wikibase.world/wiki/Property:P60) | siteinfo statistics.users |
+| [P61 – number of active users](https://wikibase.world/wiki/Property:P61) | siteinfo statistics.activeusers |
+| [P62 – number of pages](https://wikibase.world/wiki/Property:P62) | siteinfo statistics.pages |
+| [P67 – highest item ID](https://wikibase.world/wiki/Property:P67) | latest new-item Recent Changes event, with creation-log fallback (heuristic) |
+| [P68 – PHP version](https://wikibase.world/wiki/Property:P68) | siteinfo general.phpversion |
+| [P69 – database type](https://wikibase.world/wiki/Property:P69) | siteinfo general.dbtype |
+| [P70 – database version](https://wikibase.world/wiki/Property:P70) | siteinfo general.dbversion |
+
+## Run
+
+```sh
+npm ci
+npm run snapshot -- --items=Q1,Q13,Q24,Q371
+```
+
+Use `--all` to enumerate the registry's non-redirect item pages; alternatively select up to 25 explicit IDs.
+It reads current claims using the Action API (`wbgetentities`), requiring an
+item describing a Wikibase (P3) and one unambiguous, non-deprecated P1 URL.
+No SPARQL endpoint or credentials are involved in dry-run mode.
+
+External wiki requests allow only public HTTP(S) addresses, pin DNS resolutions, and follow only same-host redirects. For each wiki, it finds the likely Action API path without following a
+cross-host redirect or falling back from a nested installation to another
+wiki on the host. It requests `siteinfo` (general, statistics, namespaces),
+then combines the first property page and latest new-item recent change
+into a single API request. Remaining property pages are paginated up to
+50,000; partial counts are omitted. If no recent creation is available, it
+tries the creation log. Latest creation is a useful heuristic for highest ID;
+lower estimates are flagged rather than replacing the previous high-water mark.
+
+JSON lines report observed values, API location, request count, elapsed time,
+and planned additions/updates, unchanged values, review cases and unavailable
+fields. Multiple, qualified, sourced or non-normal-rank claims are flagged
+rather than replaced. No claims are deleted. A failed scrape is not evidence
+that a wiki has permanently closed.
+
+The Action runs manually on main, with an explicit write checkbox. Pull
+requests run tests only. No schedule is enabled. The workflow attaches a
+JSONL artifact including skipped/failed items and edits. Four scrapes run
+concurrently; writes are serial and paced.
+
+## Guarded writes
+
+The write step uses the existing Actions secrets `WORLD_USERNAME` and
+`WORLD_PASSWORD` as Addbot, only against Wikibase World. It updates existing
+ordinary statements in one atomic edit per item, with a fresh revision
+check and `baserevid` to detect competing edits. It does not add or delete
+claims or overwrite sourced, qualified, multi-value, non-normal-rank or
+unusual quantity claims. Unreachable wikis are skipped. An uncertain
+write stops the run; inspect history before rerunning. No credentials are
+provided to pull requests or read-only runs.
+
+Select `all` and check `write` in the Actions workflow to run the full job.

@@ -1,0 +1,124 @@
+import { strict as assert } from 'node:assert';
+import { describe, it } from 'node:test';
+import { apiCandidates, loadTargets, parseSiteinfo, planSnapshot, scrapeSnapshot, targetFromEntity } from '../src/snapshot.js';
+const fixture = {
+    general: { generator: 'MediaWiki 1.43.9', phpversion: '8.4.0', dbtype: 'mysql', dbversion: '10.11' },
+    statistics: { edits: 250, users: 5, activeusers: 0, pages: 10 },
+    namespaces: { '120': { id: 120, defaultcontentmodel: 'wikibase-item' }, '122': { id: 122, defaultcontentmodel: 'wikibase-property' } },
+};
+const claim = (value: unknown, extra = {}) => ({ rank: 'normal', mainsnak: { snaktype: 'value', datavalue: { value } }, ...extra });
+const claims = { P3: [claim({ id: 'Q10' })], P1: [claim('https://wiki.example/')], P57: [claim('1.43.5')] };
+const respond = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+
+describe('standalone snapshot', () => {
+    it('maps all eight fields and preserves zero counts', () => {
+        assert.deepEqual(parseSiteinfo(fixture), { values: { P57: '1.43.9', P68: '8.4.0', P69: 'mysql', P70: '10.11', P59: 250, P60: 5, P61: 0, P62: 10 }, itemNamespace: 120, propertyNamespace: 122 });
+        assert.equal(parseSiteinfo({ statistics: { edits: -1, pages: 'NaN' } }).values.P59, undefined);
+    });
+    it('prefers a recorded script path', () => {
+        assert.deepEqual(apiCandidates('https://wiki.example/installation/w/index.php').map(url => url.pathname), ['/installation/w/api.php']);
+        assert.equal(apiCandidates('https://wiki.example/wiki/Main_Page')[0].pathname, '/w/api.php');
+    });
+    it('uses two initial requests and only paginates allpages thereafter', async () => {
+        const seen: URL[] = [];
+        const fetcher: typeof fetch = async (input) => {
+            const url = new URL(String(input)); seen.push(url);
+            if (seen.length === 1) return respond({ query: fixture });
+            if (seen.length === 2) return respond({ query: { allpages: [{ title: 'Property:P1' }], recentchanges: [{ title: 'Item:Q42' }] }, continue: { continue: '-||', apcontinue: 'P2', lecontinue: 'ignored' } });
+            return respond({ query: { allpages: [{ title: 'Property:P2' }] } });
+        };
+        const result = await scrapeSnapshot('https://wiki.example/', fetcher);
+        assert.equal(result.values.P58, 2); assert.equal(result.values.P67, 42);
+        assert.equal(seen.length, 3);
+        assert.equal(seen[1].searchParams.get('list'), 'allpages|recentchanges');
+        assert.equal(seen[2].searchParams.get('list'), 'allpages');
+        assert.equal(seen[2].searchParams.get('apcontinue'), 'P2');
+        assert.equal(seen[2].searchParams.has('lecontinue'), false);
+    });
+    it('does not count a partial property list or substitute an unrelated latest ID', async () => {
+        let calls = 0;
+        const result = await scrapeSnapshot('https://wiki.example/', async () => {
+            if (++calls === 1) return respond({ query: fixture });
+            if (calls === 2) return respond({ query: { allpages: [{ title: 'Property:P1' }], recentchanges: [{ title: 'Item:Q7/Archive' }] }, continue: { apcontinue: 'P2' } });
+            return respond({}, 502);
+        });
+        assert.equal(result.values.P58, undefined); assert.equal(result.values.P67, undefined); assert.equal(result.values.P57, '1.43.9');
+        assert.equal(result.warnings.length, 2);
+    });
+    it('skips non-Wikibase API paths and finds the next valid path', async () => {
+        let calls = 0;
+        const result = await scrapeSnapshot('https://wiki.example/', async () => {
+            if (++calls === 1) return respond({ query: { general: fixture.general, statistics: fixture.statistics } });
+            if (calls === 2) return respond({ query: fixture });
+            return respond({ query: { allpages: [], logevents: [] } });
+        });
+        assert.equal(result.api, 'https://wiki.example/api.php');
+        assert.equal(result.values.P58, 0);
+    });
+    it('uses the creation log only when no recent item creation is available', async () => {
+        const seen: URL[] = [];
+        const result = await scrapeSnapshot('https://wiki.example/', async input => {
+            const url = new URL(String(input)); seen.push(url);
+            if (seen.length === 1) return respond({ query: fixture });
+            if (seen.length === 2) return respond({ query: { allpages: [], recentchanges: [] } });
+            return respond({ query: { logevents: [{ title: 'Item:Q12' }] } });
+        });
+        assert.equal(result.values.P67, 12);
+        assert.equal(result.values.P58, 0);
+        assert.equal(result.requests, 3);
+        assert.equal(seen[2].searchParams.get('letype'), 'create');
+    });
+    it('selects one preferred site and never selects non-Wikibases or ambiguous sites', () => {
+        assert.equal(targetFromEntity('Q1', claims)?.site, 'https://wiki.example/');
+        assert.equal(targetFromEntity('Q1', { ...claims, P1: [claim('https://a.example'), claim('https://b.example')] }), undefined);
+        assert.equal(targetFromEntity('Q1', { ...claims, P1: [claim('https://a.example'), claim('https://b.example', { rank: 'preferred' })] })?.site, 'https://b.example');
+        assert.equal(targetFromEntity('Q1', { ...claims, P3: [claim({ id: 'Q11' })] }), undefined);
+    });
+    it('loads explicitly selected targets via one wbgetentities request, not SPARQL', async () => {
+        let calls = 0;
+        const result = await loadTargets(new URL('https://world.example/w/api.php'), ['Q1','Q2'], async (input) => {
+            calls++;
+            const url = new URL(String(input));
+            assert.equal(url.searchParams.get('action'), 'wbgetentities');
+            assert.equal(url.searchParams.get('ids'), 'Q1|Q2');
+            return respond({ entities: { Q1: { id: 'Q1', claims }, Q2: { id: 'Q2', missing: '' } } });
+        });
+        assert.equal(calls, 1); assert.equal(result.length, 1);
+    });
+    it('reports additions, exact matches, changes and protected/historical claims separately', () => {
+        const result = planSnapshot({ ...claims, P58: [claim({ amount: '+5', unit: '1' })], P59: [claim({ amount: '+4' }, { references: [{}] })], P60: [claim(3), claim(4)], P67: [claim({ amount: '+100' })] }, { P57: '1.43.9', P58: 5, P59: 10, P60: 10, P62: 1, P67: 99 });
+        assert.deepEqual(Object.fromEntries(result.map(r => [r.property, r.action])), { P57:'update', P58:'same', P59:'review', P60:'review', P61:'unavailable', P62:'add', P67:'review', P68:'unavailable', P69:'unavailable', P70:'unavailable' });
+    });
+});
+
+describe('full registry discovery', () => {
+    it('uses the item namespace and follows allpages continuation, excluding redirect pages', async () => {
+        const { discoverItemIds } = await import('../src/snapshot.js');
+        const seen: URL[] = [];
+        const ids = await discoverItemIds(new URL('https://world.example/w/api.php'), async input => {
+            const url = new URL(String(input)); seen.push(url);
+            if (seen.length === 1) return respond({ query: fixture });
+            if (seen.length === 2) return respond({ query: { allpages: [{ title: 'Item:Q9' }, { title: 'Item:Q2' }] }, continue: { apcontinue: 'Q10', continue: '-||' } });
+            assert.equal(url.searchParams.get('apcontinue'), 'Q10');
+            return respond({ query: { allpages: [{ title: 'Item:Q10' }, { title: 'Item:Q2' }, { title: 'Item:Q5/Archive' }] } });
+        });
+        assert.deepEqual(ids, ['Q2', 'Q9', 'Q10']);
+        assert.equal(seen[1].searchParams.get('apnamespace'), '120');
+        assert.equal(seen[1].searchParams.get('apfilterredir'), 'nonredirects');
+    });
+    it('rejects incomplete enumeration', async () => {
+        const { discoverItemIds } = await import('../src/snapshot.js');
+        let n = 0;
+        await assert.rejects(discoverItemIds(new URL('https://world.example/w/api.php'), async () => ++n === 1 ? respond({ query: fixture }) : respond({ query: {} })), /Incomplete registry enumeration/);
+    });
+});
+
+describe('public snapshot network', () => {
+    it('rejects private, loopback, mapped or reserved addresses and nonpublic URLs', async () => {
+        const { isPublicAddress, validateSnapshotUrl } = await import('../src/snapshot-network.js');
+        for (const ip of ['127.0.0.1', '10.0.0.1', '169.254.169.254', '192.168.1.1', '::1', '::ffff:127.0.0.1', 'fc00::1', 'fe80::1', '2001:db8::1']) assert.equal(isPublicAddress(ip), false, ip);
+        for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) assert.equal(isPublicAddress(ip), true, ip);
+        for (const url of ['http://127.0.0.1/', 'http://[::1]/', 'http://localhost/', 'https://wiki.example:8080/', 'https://user:pwd@wiki.example/']) assert.throws(() => validateSnapshotUrl(new URL(url)));
+        assert.doesNotThrow(() => validateSnapshotUrl(new URL('https://wiki.example/')));
+    });
+});

@@ -1,0 +1,244 @@
+/** Read-only snapshot collection. This never authenticates or writes to a wiki. */
+export const SNAPSHOT_PROPERTIES = ['P57', 'P58', 'P59', 'P60', 'P61', 'P62', 'P67', 'P68', 'P69', 'P70'] as const;
+type SnapshotProperty = typeof SNAPSHOT_PROPERTIES[number];
+type Snapshot = Partial<Record<SnapshotProperty, string | number>>;
+type Claim = {
+    id?: string;
+    rank?: string;
+    qualifiers?: Record<string, unknown>;
+    references?: unknown[];
+    mainsnak?: { snaktype?: string; datatype?: string; datavalue?: { value?: unknown } };
+};
+type Claims = Record<string, Claim[]>;
+export interface TargetWiki { id: string; site: string; claims: Claims; lastrevid?: number }
+type Query = Record<string, string>;
+type ApiResponse = { error?: { info?: string }; query?: Record<string, unknown>; continue?: Query; entities?: Record<string, { id?: string; claims?: Claims; missing?: string; lastrevid?: number }> };
+const UA = 'WikibaseWorld-Addbot-Snapshot/1.0 (https://github.com/addshore/wikibase.world)';
+
+async function request(api: URL, params: Query, fetchImpl: typeof fetch): Promise<ApiResponse> {
+    const url = new URL(api);
+    url.search = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', ...params }).toString();
+    const get = () => fetchImpl(url, { signal: AbortSignal.timeout(25_000), headers: { 'User-Agent': UA } });
+    let response = await get();
+    // Registry requests are central to the job; a transient overload should not
+    // end a large run. Never retry a forbidden request or a write.
+    if (api.hostname === 'wikibase.world' && [429, 502, 503, 504].includes(response.status)) {
+        const retryAfter = response.headers.get('retry-after');
+        const delay = retryAfter === null ? 5_000 : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+        if (Number.isFinite(delay) && delay <= 30_000) {
+            await new Promise(resolve => setTimeout(resolve, Math.max(delay, 5_000)));
+            response = await get();
+        }
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (response.url && new URL(response.url).hostname !== api.hostname) throw new Error('Redirected to a different host');
+    const data = await response.json() as ApiResponse;
+    if (data.error) throw new Error(data.error.info || 'API error');
+    return data;
+}
+const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() ? value : undefined;
+function count(value: unknown): number | undefined {
+    if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) return undefined;
+    const number = Number(value);
+    return Number.isSafeInteger(number) && number >= 0 ? number : undefined;
+}
+
+export function parseSiteinfo(query: Record<string, unknown>): { values: Snapshot; itemNamespace?: number; propertyNamespace?: number } {
+    const general = record(query.general);
+    const statistics = record(query.statistics);
+    const values: Snapshot = {};
+    const version = text(general.generator)?.match(/^MediaWiki\s+(.+)$/)?.[1];
+    if (version) values.P57 = version;
+    for (const [property, key] of [['P68', 'phpversion'], ['P69', 'dbtype'], ['P70', 'dbversion']] as const) {
+        const value = text(general[key]);
+        if (value !== undefined) values[property] = value;
+    }
+    for (const [property, key] of [['P59', 'edits'], ['P60', 'users'], ['P61', 'activeusers'], ['P62', 'pages']] as const) {
+        const value = count(statistics[key]);
+        if (value !== undefined) values[property] = value;
+    }
+    let itemNamespace: number | undefined;
+    let propertyNamespace: number | undefined;
+    for (const namespace of Object.values(record(query.namespaces))) {
+        const ns = record(namespace);
+        if (ns.defaultcontentmodel === 'wikibase-item') itemNamespace = count(ns.id);
+        if (ns.defaultcontentmodel === 'wikibase-property') propertyNamespace = count(ns.id);
+    }
+    return { values, itemNamespace, propertyNamespace };
+}
+
+/** Derive the likely API path from the recorded wiki URL, not from arbitrary HTML. */
+export function apiCandidates(site: string): URL[] {
+    const base = new URL(site);
+    if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) throw new Error('Invalid site');
+    const path = base.pathname.replace(/\/$/, '');
+    const candidates = new Set<string>();
+    if (path.endsWith('/api.php')) candidates.add(path);
+    else if (path.endsWith('/index.php')) candidates.add(path.replace(/index\.php$/, 'api.php'));
+    else if (/\/index\.php\//.test(path)) candidates.add(path.replace(/index\.php\/.*$/, 'api.php'));
+    else {
+        const wiki = path.match(/^(.*)\/wiki(?:\/.*)?$/);
+        if (wiki) {
+            candidates.add(`${wiki[1]}/w/api.php`);
+            candidates.add(`${wiki[1]}/api.php`);
+        } else if (path) {
+            candidates.add(`${path}/api.php`);
+            candidates.add(`${path}/w/api.php`);
+        } else {
+            candidates.add('/w/api.php');
+            candidates.add('/api.php');
+        }
+    }
+    // Never fall back from an explicitly nested installation to an unrelated root wiki.
+    return [...candidates].map(p => new URL(p, base.origin));
+}
+
+/** Collect all eight siteinfo values, then property count and newest creation ID. */
+export async function scrapeSnapshot(site: string, fetchImpl: typeof fetch = globalThis.fetch): Promise<{ api: string; values: Snapshot; warnings: string[]; requests: number; elapsedMs: number }> {
+    const started = Date.now();
+    let requests = 0;
+    const countedFetch: typeof fetch = (input, init) => { requests++; return fetchImpl(input, init); };
+    let api: URL | undefined;
+    let parsed: ReturnType<typeof parseSiteinfo> | undefined;
+    const failures: string[] = [];
+    for (const candidate of apiCandidates(site)) {
+        try {
+            const data = await request(candidate, { meta: 'siteinfo', siprop: 'general|statistics|namespaces' }, countedFetch);
+            const found = parseSiteinfo(data.query ?? {});
+            // A generic MediaWiki may be served from the same hostname. Require a Wikibase namespace.
+            if (found.itemNamespace === undefined && found.propertyNamespace === undefined) throw new Error('No Wikibase namespaces');
+            if (!found.values.P57) throw new Error('No MediaWiki version');
+            api = candidate;
+            parsed = found;
+            break;
+        } catch (error) {
+            failures.push(`${candidate.pathname}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    if (!api || !parsed) throw new Error(`No working Wikibase API (${failures.join('; ')})`);
+    const { values, itemNamespace, propertyNamespace } = parsed;
+    const warnings: string[] = [];
+    // Combine the first property page and a recent item creation in a single GET.
+    // The creation log is a fallback for quiet sites; not every wiki enables it.
+    const metricParams: Query = {};
+    const lists: string[] = [];
+    if (propertyNamespace !== undefined) {
+        lists.push('allpages');
+        Object.assign(metricParams, { apnamespace: String(propertyNamespace), aplimit: 'max' });
+    }
+    if (itemNamespace !== undefined) {
+        lists.push('recentchanges');
+        Object.assign(metricParams, { rcnamespace: String(itemNamespace), rctype: 'new', rclimit: '1', rcprop: 'title' });
+    }
+    try {
+        const first = await request(api, { list: lists.join('|'), ...metricParams }, countedFetch);
+        const latest = (first.query?.recentchanges as Array<{ title?: string }> | undefined)?.[0]?.title;
+        const highestCandidate = latest?.match(/(?:^|:)Q(\d+)$/)?.[1];
+        if (highestCandidate !== undefined) values.P67 = count(highestCandidate);
+        if (propertyNamespace !== undefined) {
+            let page = first;
+            let total = 0;
+            const seen = new Set<string>();
+            while (true) {
+                if (!Array.isArray(page.query?.allpages)) { warnings.push('Property count unavailable'); break; }
+                total += page.query.allpages.length;
+                const next = page.continue?.apcontinue;
+                if (total > 50_000) { warnings.push('Property count exceeds safety cap; omitted'); break; }
+                if (!next) { values.P58 = total; break; }
+                if (total >= 50_000 || seen.has(next)) { warnings.push('Property count incomplete; omitted'); break; }
+                seen.add(next);
+                page = await request(api, { list: 'allpages', apnamespace: String(propertyNamespace), aplimit: 'max', apcontinue: next, continue: '-||' }, countedFetch);
+            }
+        }
+    } catch (error) {
+        warnings.push(`Entity metrics incomplete: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (itemNamespace !== undefined && values.P67 === undefined) {
+        try {
+            const log = await request(api, { list: 'logevents', lenamespace: String(itemNamespace), letype: 'create', lelimit: '1', leprop: 'title' }, countedFetch);
+            const latest = (log.query?.logevents as Array<{ title?: string }> | undefined)?.[0]?.title;
+            const candidate = latest?.match(/(?:^|:)Q(\d+)$/)?.[1];
+            if (candidate !== undefined) values.P67 = count(candidate);
+        } catch (error) {
+            warnings.push(`Creation log unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    return { api: api.toString(), values, warnings, requests, elapsedMs: Date.now() - started };
+}
+
+function activeClaims(claims: Claim[] = []): Claim[] {
+    const eligible = claims.filter(c => c.rank !== 'deprecated' && c.mainsnak?.snaktype === 'value');
+    const preferred = eligible.filter(c => c.rank === 'preferred');
+    return preferred.length ? preferred : eligible;
+}
+function valueOf(claim: Claim): unknown { return claim.mainsnak?.datavalue?.value; }
+export function targetFromEntity(id: string, claims: Claims): TargetWiki | undefined {
+    if (!activeClaims(claims.P3).some(c => record(valueOf(c)).id === 'Q10')) return undefined;
+    const sites = [...new Set(activeClaims(claims.P1).map(c => text(valueOf(c))).filter((s): s is string => s !== undefined))];
+    if (sites.length !== 1) return undefined;
+    return { id, site: sites[0], claims };
+}
+
+/** Enumerate existing item pages without SPARQL, excluding redirects. */
+export async function discoverItemIds(api: URL, fetchImpl: typeof fetch = globalThis.fetch): Promise<string[]> {
+    const info = await request(api, { meta: 'siteinfo', siprop: 'namespaces' }, fetchImpl);
+    const namespace = parseSiteinfo(info.query ?? {}).itemNamespace;
+    if (namespace === undefined) throw new Error('Registry has no item namespace');
+    const ids = new Set<string>();
+    const seen = new Set<string>();
+    let continuation: Query = {};
+    do {
+        const page = await request(api, { list: 'allpages', apnamespace: String(namespace), aplimit: 'max', apfilterredir: 'nonredirects', ...continuation }, fetchImpl);
+        if (!Array.isArray(page.query?.allpages)) throw new Error('Incomplete registry enumeration');
+        for (const entry of page.query.allpages) {
+            const id = text(record(entry).title)?.match(/(?:^|:)(Q[1-9]\d*)$/)?.[1];
+            if (id) ids.add(id);
+        }
+        continuation = page.continue ?? {};
+        if (continuation.apcontinue) {
+            if (seen.has(continuation.apcontinue)) throw new Error('Repeated registry continuation');
+            seen.add(continuation.apcontinue);
+        }
+    } while (continuation.apcontinue);
+    return [...ids].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+}
+
+/** Read explicit batches of registry entities, excluding redirects and ambiguous URLs. */
+export async function loadTargets(api: URL, ids: string[], fetchImpl: typeof fetch = globalThis.fetch): Promise<TargetWiki[]> {
+    const targets: TargetWiki[] = [];
+    for (let i = 0; i < ids.length; i += 50) {
+        const batch = ids.slice(i, i + 50);
+        const data = await request(api, { action: 'wbgetentities', ids: batch.join('|'), props: 'claims|info' }, fetchImpl);
+        for (const id of batch) {
+            const entity = data.entities?.[id];
+            if (entity?.id !== id || entity.missing !== undefined || !entity.claims) continue;
+            const target = targetFromEntity(id, entity.claims);
+            if (target) targets.push({ ...target, lastrevid: entity.lastrevid });
+        }
+    }
+    return targets;
+}
+
+export interface SnapshotChange { property: SnapshotProperty; current?: unknown; observed?: string | number; action: 'add' | 'update' | 'same' | 'review' | 'unavailable'; reason?: string }
+export function planSnapshot(claims: Claims, observed: Snapshot): SnapshotChange[] {
+    return SNAPSHOT_PROPERTIES.map(property => {
+        const value = observed[property];
+        const existing = claims[property] ?? [];
+        const current = existing.length === 1 ? valueOf(existing[0]) : existing.map(valueOf);
+        const base = { property, current, observed: value };
+        if (value === undefined) return { ...base, action: 'unavailable' };
+        if (!existing.length) return { ...base, action: 'add' };
+        if (existing.length > 1) return { ...base, action: 'review', reason: 'Multiple existing statements; preserve them' };
+        const claim = existing[0];
+        const normalized = typeof value === 'number' ? count(String(record(current).amount ?? current).replace(/^\+/, '')) : current;
+        if (normalized === value) return { ...base, action: 'same' };
+        if (property === 'P67' && typeof normalized === 'number' && typeof value === 'number' && value < normalized) {
+            return { ...base, action: 'review', reason: 'Latest creation ID is below the previous high-water mark' };
+        }
+        if (claim.rank !== 'normal' || claim.mainsnak?.snaktype !== 'value' || Object.keys(claim.qualifiers ?? {}).length || claim.references?.length) {
+            return { ...base, action: 'review', reason: 'Existing statement has qualifiers, references, non-value or non-normal rank' };
+        }
+        return { ...base, action: 'update' };
+    });
+}

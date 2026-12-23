@@ -21,6 +21,7 @@
     "import:miraheze": "tsx src/rewrite/cli/import-miraheze.ts",
     "import:list": "tsx src/rewrite/cli/import-list.ts",
     "sync:wikis": "tsx src/rewrite/cli/sync-wikis.ts",
+    "snapshot": "node --import tsx cmd/snapshot.ts",
     "test:integration": "tsx --test test/integration/*.test.ts",
     "wikibase:test:up": "docker compose -p wikibase-world-integration --env-file compose.wikibase.integration.env -f compose.wikibase.yml up -d",
     "wikibase:test:down": "docker compose -p wikibase-world-integration --env-file compose.wikibase.integration.env -f compose.wikibase.yml down",

@@ -1,0 +1,67 @@
+import { discoverItemIds, loadTargets, scrapeSnapshot } from '../src/snapshot.js';
+import { createSnapshotWriter, prepareSnapshotWrite } from '../src/snapshot-write.js';
+import { publicSnapshotFetch } from '../src/snapshot-network.js';
+
+const argv = process.argv.slice(2);
+const write = argv.includes('--write');
+const all = argv.includes('--all');
+const option = argv.find(arg => arg.startsWith('--items='));
+if ((all === Boolean(option)) || argv.length !== (write ? 2 : 1)) throw new Error('Usage: npm run snapshot -- (--all | --items=Q1,Q13,Q24) [--write]');
+const api = new URL(process.env.TARGET_WIKIBASE_API ?? 'https://wikibase.world/w/api.php');
+if (write && api.href !== 'https://wikibase.world/w/api.php') throw new Error('Writes are restricted to Wikibase World');
+if (write && process.env.TARGET_WIKIBASE_USERNAME !== 'Addbot' && !process.env.TARGET_WIKIBASE_USERNAME?.startsWith('Addbot@')) {
+    throw new Error('Snapshot writes require the Addbot bot account');
+}
+const writer = write ? createSnapshotWriter(process.env.TARGET_WIKIBASE_USERNAME ?? '', process.env.TARGET_WIKIBASE_PASSWORD ?? '') : undefined;
+const ids = all ? await discoverItemIds(api) : [...new Set(option!.slice('--items='.length).split(','))];
+if (!ids.length || (!all && ids.length > 25) || ids.some(id => !/^Q[1-9]\d*$/.test(id))) throw new Error('Supply 1–25 comma-separated item IDs or --all');
+console.error(`${ids.length} registry item IDs to inspect (${write ? 'write' : 'read-only'} mode)`);
+let successes = 0;
+let failed = 0;
+let skipped = 0;
+let written = 0;
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+for (let i = 0; i < ids.length; i += 25) {
+    const batch = ids.slice(i, i + 25);
+    const targets = await loadTargets(api, batch);
+    for (const id of batch.filter(id => !targets.some(t => t.id === id))) {
+        skipped++;
+        console.log(JSON.stringify({ id, status: 'ineligible', reason: 'Missing, not a Wikibase, or ambiguous site URL' }));
+    }
+    // Fetch only four sites at a time; writes remain serialized.
+    for (let j = 0; j < targets.length; j += 4) {
+        const group = targets.slice(j, j + 4);
+        const results = await Promise.allSettled(group.map(target => scrapeSnapshot(target.site, publicSnapshotFetch)));
+        for (let k = 0; k < group.length; k++) {
+            const target = group[k];
+            const result = results[k];
+            if (result.status === 'rejected') {
+                failed++;
+                console.log(JSON.stringify({ id: target.id, site: target.site, status: 'skipped', reason: result.reason instanceof Error ? result.reason.message : String(result.reason) }));
+                continue;
+            }
+            const snapshot = result.value;
+            const plan = prepareSnapshotWrite(target, snapshot.values);
+            // The first full run preserves the pilot's existing-claim-only safety policy.
+            if (writer) {
+                for (const change of plan.changes.filter(change => change.action === 'add')) {
+                    change.action = 'review';
+                    change.reason = 'Existing claims only; missing statements need review';
+                }
+            }
+            try {
+                const edit = writer ? await writer(target, plan.claims.filter(claim => claim.id)) : undefined;
+                successes++;
+                if (edit?.written) written++;
+                console.log(JSON.stringify({ id: target.id, site: target.site, status: 'ok', ...snapshot, changes: plan.changes, ...(edit && { result: edit }) }));
+                if (edit?.written) await wait(1000);
+            } catch (error) {
+                console.log(JSON.stringify({ id: target.id, site: target.site, status: 'write-failed', reason: error instanceof Error ? error.message : String(error) }));
+                // Stop on an uncertain POST or a registry preflight problem, never blindly retry.
+                throw error;
+            }
+        }
+    }
+}
+console.error(JSON.stringify({ inspected: ids.length, successes, failed, skipped, written }));
+if (!successes) process.exitCode = 1;

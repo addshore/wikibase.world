@@ -1,0 +1,97 @@
+name: Wikibase snapshots
+
+on:
+  workflow_dispatch:
+    inputs:
+      items:
+        description: "'all' or comma-separated Wikibase World item IDs (1–25)"
+        required: true
+        default: 'all'
+        type: string
+      write:
+        description: Apply existing-claim updates as Addbot
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/snapshot.yml'
+      - 'cmd/snapshot.ts'
+      - 'src/snapshot*.ts'
+      - 'test/snapshot*.test.ts'
+      - 'package.json'
+      - 'package-lock.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wikibase-world-snapshot
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: |
+          npm run typecheck
+          npm run lint
+          node --import tsx --test test/snapshot*.test.ts
+
+  snapshot:
+    needs: tests
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - name: Collect or update Wikibase snapshots
+        env:
+          SNAPSHOT_ITEMS: ${{ inputs.items }}
+          SNAPSHOT_WRITE: ${{ inputs.write }}
+          TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
+          TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
+        run: |
+          set -o pipefail
+          args=()
+          if [[ "$SNAPSHOT_ITEMS" == "all" ]]; then
+            args+=(--all)
+          else
+            args+=(--items="$SNAPSHOT_ITEMS")
+          fi
+          if [[ "$SNAPSHOT_WRITE" == "true" ]]; then
+            args+=(--write)
+          fi
+          node --import tsx cmd/snapshot.ts "${args[@]}" | tee snapshot.jsonl
+      - name: Summarize results
+        if: always()
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          if (!fs.existsSync('snapshot.jsonl')) process.exit(0);
+          const rows = fs.readFileSync('snapshot.jsonl', 'utf8').split('\n').filter(Boolean).map(JSON.parse);
+          const successful = rows.filter(r => r.status === 'ok');
+          const edited = successful.filter(r => r.result?.written > 0);
+          const counts = ['ok', 'ineligible', 'skipped', 'write-failed'].map(s => `- ${s}: ${rows.filter(r => r.status === s).length}`).join('\n');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Wikibase snapshots\n${counts}\n- Edited items: ${edited.length}\n- Updated statements: ${edited.reduce((sum, r) => sum + r.result.written, 0)}\n\nSee JSONL artifact for full results.\n`);
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snapshot-results
+          path: snapshot.jsonl
+          retention-days: 14
+          if-no-files-found: ignore

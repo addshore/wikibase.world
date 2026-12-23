@@ -6,6 +6,8 @@ declare module 'wikibase-edit' {
             password: string;
         };
         bot?: boolean;
+        wgScriptPath?: string;
+        userAgent?: string;
         maxlag?: number;
     }
 
@@ -17,6 +19,7 @@ declare module 'wikibase-edit' {
 
     interface WikibaseEditClient {
         entity: {
+            edit(data: Record<string, unknown>, requestConfig?: { summary?: string }): Promise<{ success?: number; entity?: { id?: string; lastrevid?: number } }>;
             create(
                 data: Record<string, unknown>,
                 requestConfig?: { summary?: string },
