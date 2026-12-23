@@ -82,15 +82,8 @@ jobs:
           if-no-files-found: ignore
 
   write-pilot:
-    # The push condition authorizes precisely one owner-triggered pilot; remove
-    # it after the run. Pull requests can never obtain the write credentials.
-    if: >-
-      github.repository == 'addshore/wikibase.world' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.write == true) ||
-       (github.event_name == 'push' &&
-        github.ref == 'refs/heads/addbot-snapshot-pilot' &&
-        github.actor == 'addshore' &&
-        github.event.head_commit.message == 'Run approved Q24 and Q371 write pilot'))
+    # Write credentials are available only to an explicit manual write run.
+    if: github.repository == 'addshore/wikibase.world' && github.event_name == 'workflow_dispatch' && inputs.write == true
     needs: snapshot
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -105,7 +98,7 @@ jobs:
         env:
           TARGET_WIKIBASE_USERNAME: ${{ secrets.WORLD_USERNAME }}
           TARGET_WIKIBASE_PASSWORD: ${{ secrets.WORLD_PASSWORD }}
-          SNAPSHOT_ITEMS: ${{ github.event_name == 'workflow_dispatch' && inputs.items || 'Q24,Q371' }}
+          SNAPSHOT_ITEMS: ${{ inputs.items }}
         run: |
           set -o pipefail
           node --import tsx cmd/snapshot.ts --items="$SNAPSHOT_ITEMS" --write | tee snapshot-write.jsonl

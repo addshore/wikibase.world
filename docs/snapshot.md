@@ -59,7 +59,6 @@ atomic edit per item, with a fresh revision check and `baserevid` to
 detect competing edits. It does not add or delete claims or overwrite
 sourced, qualified, multi-value, non-normal-rank or unusual quantity claims.
 No credentials are provided to the read-only workflow or pull requests.
-The one owner-approved branch push is restricted to the two named items;
-manual writes subsequently require the explicit write input. No automatic
+Write runs require the explicit manual write input. No automatic
 schedule is enabled. Review the write result and agree update frequency
 and numeric thresholds before expanding the pilot.
