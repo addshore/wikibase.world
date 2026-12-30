@@ -20,7 +20,7 @@ authoritative for on existing items.
 
 | Command | Source | Current behavior |
 | --- | --- | --- |
-| `npm run import:cloud` | wikibase.cloud API | Creates new items; updates P54 and marks absent Cloud sites offline from a complete, non-empty response |
+| `npm run import:cloud` | wikibase.cloud API | Dedicated [Cloud import](../../docs/cloud-import.md): creates verified new items; reports identity and activity conflicts, no existing-item edits |
 | `npm run import:google` | Google via SerpAPI | Creates new items |
 | `npm run import:miraheze` | Miraheze database list | Creates new items; updates P13 for existing sites |
 | `npm run import:list -- <url...>` | Explicit URL list | Creates new items; supports `--file=path` and `--host=Q…` |
@@ -28,14 +28,14 @@ authoritative for on existing items.
 
 All commands accept `--limit=N`, `--filter=text`, and `--write`. Without
 `--write`, the pipeline verifies candidates and prints a plan without editing.
-Cloud lifecycle updates are skipped when using `--limit` or when the source
-returns no candidates.
+Cloud import always reads the full provider and registry listings before applying
+filters or limiting verification; absence is review-only.
 `sync:wikis` also supports `--action` to run only `software`, `metrics`,
 `hosting`, `links`, `cleanup`, or `activity` updates (`all` is the default).
 Select existing wikis with `--filter`, `--domain`, `--item`, or `--random`;
 `--limit` caps the selected set. Domain matching includes subdomains, and an
 item ID must be an exact Q-ID. Activity sync never replaces an existing status.
-`Rewrite Wiki Import` runs Cloud, Google, Miraheze, or URL-list discovery;
+`Rewrite Wiki Import` runs Google, Miraheze, or URL-list discovery;
 `Rewrite Wiki Sync` processes existing items. Sync can run all updates or focus
 on software/version, metrics, hosting, links, page metadata cleanup, or activity
 dates/status. Both workflows are manual-only, limited to 25 items by default,

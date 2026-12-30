@@ -18,11 +18,11 @@ describe('wikibase.cloud source adapter', () => {
                             { id: 4, domain: 'named.example', sitename: 'Named wiki' },
                             { id: 3, domain: 'test2.example', sitename: 'test2' },
                         ],
-                        meta: { last_page: 2 },
+                        meta: { current_page: 1, last_page: 2, per_page: 2, total: 3, from: 1, to: 2 },
                     }
                     : {
                         data: [{ id: 2, domain: 'plain.example', sitename: 'Plain wiki' }],
-                        meta: { last_page: 2 },
+                        meta: { current_page: 2, last_page: 2, per_page: 2, total: 3, from: 3, to: 3 },
                     };
 
                 return Response.json(body);
@@ -44,7 +44,6 @@ describe('wikibase.cloud source adapter', () => {
             P2: 'Q8',
             P3: 'Q10',
             P13: 'Q54',
-            P49: 'https://named.example/wiki/Main_Page',
             P54: '4',
         });
         assert.equal(candidates[1].label, 'test2.example');
@@ -80,36 +79,30 @@ describe('wikibase.cloud source adapter', () => {
                 const page = new URL(input.toString()).searchParams.get('page');
                 return Response.json({
                     data: page === '1' ? [{ id: 1, domain: 'one.example' }] : [],
-                    meta: { last_page: 2 },
+                    meta: { current_page: Number(page), last_page: 2, per_page: 1, total: 2, from: Number(page), to: Number(page) },
                 });
             },
         });
-        await assert.rejects(emptyPage.discover(), /page 2 was unexpectedly empty/);
+        await assert.rejects(emptyPage.discover(), /page 2 was incomplete/);
     });
 
-    it('marks missing Cloud-hosted wikis offline without touching other hosts', async () => {
-        const source = createWikibaseCloudSource();
-        const updates = source.syncMissing?.([
-            { item: 'Q1', site: 'https://gone.wikibase.cloud', hostItem: 'Q8', statusItem: 'Q54' },
-            { item: 'Q2', site: 'https://known.wikibase.cloud/wiki/Main_Page', hostItem: 'Q8' },
-            { item: 'Q3', site: 'https://gone.wikibase.cloud', hostItem: 'Q8', statusItem: 'Q57' },
-            { item: 'Q4', site: 'https://other.example', hostItem: 'Q7' },
-        ], [{
-            source: 'wikibase.cloud',
-            site: 'https://known.wikibase.cloud',
-        }]);
-
-        assert.deepEqual(updates, [{
-            item: 'Q1',
-            site: 'https://gone.wikibase.cloud',
-            source: 'wikibase.cloud API',
-            property: 'P13',
-            value: 'Q57',
-            policy: 'single',
-        }]);
-
-        assert.deepEqual(source.syncMissing?.([
-            { item: 'Q1', site: 'https://gone.wikibase.cloud', hostItem: 'Q8', statusItem: 'Q54' },
-        ], []), []);
+    it('rejects repeated IDs, changed totals and wrong page metadata', async () => {
+        for (const variant of ['repeat', 'total', 'page']) {
+            const source = createWikibaseCloudSource({
+                perPage: 1,
+                fetch: async input => {
+                    const page = Number(new URL(input.toString()).searchParams.get('page'));
+                    return Response.json({
+                        data: [{ id: variant === 'repeat' ? 1 : page, domain: 'one.example' }],
+                        meta: {
+                            current_page: variant === 'page' ? 1 : page,
+                            last_page: 2, per_page: 1, total: variant === 'total' && page === 2 ? 3 : 2,
+                            from: page, to: page,
+                        },
+                    });
+                },
+            });
+            await assert.rejects(source.discover(), /Repeated provider ID|inconsistent pagination metadata/);
+        }
     });
 });
