@@ -85,6 +85,21 @@ describe('standalone snapshot', () => {
         });
         assert.equal(calls, 1); assert.equal(result.length, 1);
     });
+    it('retains the legacy logarithmic threshold for all six numeric snapshot properties', () => {
+        const properties = ['P58', 'P59', 'P60', 'P61', 'P62', 'P67'] as const;
+        for (const property of properties) {
+            const existing = { [property]: [claim({ amount: '+100', unit: '1' })] };
+            const below = planSnapshot(existing, { [property]: 316 }).find(c => c.property === property);
+            assert.equal(below?.action, 'same', property);
+            assert.match(below?.reason ?? '', /logarithmic threshold/);
+            assert.equal(below?.observed, 316);
+            assert.equal(planSnapshot(existing, { [property]: 317 }).find(c => c.property === property)?.action, 'update', property);
+            assert.equal(planSnapshot(existing, { [property]: 90 }).find(c => c.property === property)?.action, property === 'P67' ? 'review' : 'same', property);
+            assert.equal(planSnapshot(existing, { [property]: 30 }).find(c => c.property === property)?.action, property === 'P67' ? 'review' : 'update', property);
+            assert.equal(planSnapshot(existing, { [property]: 0 }).find(c => c.property === property)?.action, property === 'P67' ? 'review' : 'update', property);
+            assert.equal(planSnapshot({ [property]: [claim({ amount: '+0', unit: '1' })] }, { [property]: 1 }).find(c => c.property === property)?.action, 'update', property);
+        }
+    });
     it('reports additions, exact matches, changes and protected/historical claims separately', () => {
         const result = planSnapshot({ ...claims, P58: [claim({ amount: '+5', unit: '1' })], P59: [claim({ amount: '+4' }, { references: [{}] })], P60: [claim(3), claim(4)], P67: [claim({ amount: '+100' })] }, { P57: '1.43.9', P58: 5, P59: 10, P60: 10, P62: 1, P67: 99 });
         assert.deepEqual(Object.fromEntries(result.map(r => [r.property, r.action])), { P57:'update', P58:'same', P59:'review', P60:'review', P61:'unavailable', P62:'add', P67:'review', P68:'unavailable', P69:'unavailable', P70:'unavailable' });
