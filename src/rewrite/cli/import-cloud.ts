@@ -1,6 +1,6 @@
 import { createWikibaseCloudSource } from '../sources/cloud.js';
 import { createWikibaseWriter } from '../wikibase-writer.js';
-import { loadCloudRegistry, planCloudImport, verifyCloudCandidate } from '../cloud-import.js';
+import { cloudSiteinfoUrl, loadCloudRegistry, planCloudImport, verifyCloudCandidate } from '../cloud-import.js';
 
 async function main(args = process.argv.slice(2)) {
     const write = args.includes('--write');
@@ -67,7 +67,7 @@ async function main(args = process.argv.slice(2)) {
         console.log(JSON.stringify({ ...row, action, ...(item && { item }),
             ...(verified.has(row.providerId!) && { candidate: verified.get(row.providerId!) }),
             evidence: { provider: 'https://www.wikibase.cloud/api/wiki', listingStartedAt, listingCompletedAt, observedAt, registry: api.href,
-                ...(verified.has(row.providerId!) && row.site && { verifiedApi: new URL('/w/api.php', row.site).href }) } }));
+                ...(verified.has(row.providerId!) && row.site && { verifiedApi: cloudSiteinfoUrl(row.site).href }) } }));
     }
     console.error(JSON.stringify(summary));
 }

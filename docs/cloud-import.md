@@ -25,11 +25,17 @@ matching registry items in the JSONL artifact.
 - Read Wikibase World's Action API directly (not SPARQL) to include all recorded
   provider IDs and hostnames, including historical/conflicting values.
 - **Existing:** a unique exact provider ID (P54) and normalized hostname (P1),
-  hosted by Q8, type Q10 and active Q54. No update and no request to the site.
+  hosted by Q8, type Q10 and active Q54. A single normal or preferred
+  availability status is current; one preferred statement may coexist with
+  distinct normal historical statuses, regardless of order. Other or malformed
+  rank combinations remain review-only. No update and no request to the site.
 - **New:** neither ID nor hostname occurs in the registry. Verify only those
   new sites using the public Action API; require Wikibase namespaces and
   the expected host. Use the provider name/domain, P1 site, P2 host,
   P3 type, P13 active, P54 provider ID and P49 main-page URL when confirmed.
+  The new P13 statement is normal rank, with P50 (as of) set to the UTC day
+  of successful verification and one reference containing the exact siteinfo
+  API URL (P21) and that same date (P22). The dry run shows this same claim.
 - **Review:** duplicate/conflicting identity, missing ID, changed host/domain,
   differing activity status or failed candidate verification. Never merge,
   modify a conflicting P54 or reactivate a historical installation.

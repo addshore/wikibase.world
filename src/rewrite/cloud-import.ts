@@ -4,9 +4,9 @@ import type { WikiCandidate } from './model.js';
 import { normalizeHostname } from './sources/cloud.js';
 
 const UA = 'WikibaseWorld-Addbot-Cloud/1.0 (https://github.com/addshore/wikibase.world)';
-type Claim = { rank?: string; mainsnak?: { snaktype?: string; datavalue?: { value?: unknown } } };
+type Claim = { rank?: string; mainsnak?: { snaktype?: string; datatype?: string; datavalue?: { type?: string; value?: unknown } } };
 type Claims = Record<string, Claim[]>;
-type RegistryRow = { item: string; hosts: string[]; ids: string[]; sites: string[]; status: string[]; types: string[]; ambiguous: boolean };
+type RegistryRow = { item: string; hosts: string[]; ids: string[]; sites: string[]; status: string[]; currentStatus?: string; types: string[]; ambiguous: boolean };
 
 function claimTexts(claims: Claim[] = []): string[] {
     return claims.map(c => {
@@ -17,6 +17,29 @@ function claimTexts(claims: Claim[] = []): string[] {
     });
 }
 
+
+// A single preferred status represents the current observation; normal ranks
+// can retain the previous distinct statuses. Do not infer a current status
+// from statement order or dates, or from deprecated/non-value snaks.
+function selectCurrentStatus(claims: Claim[] = []): { current?: string; ambiguous: boolean } {
+    if (!claims.length) return { ambiguous: false };
+    const values = claims.map(claim => {
+        const snak = claim.mainsnak;
+        const value = snak?.datavalue?.value;
+        if (snak?.snaktype !== 'value' || (snak.datatype !== undefined && snak.datatype !== 'wikibase-item') ||
+            (snak.datavalue?.type !== undefined && snak.datavalue.type !== 'wikibase-entityid') ||
+            !value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' ||
+            !/^Q[1-9]\d*$/.test(value.id) || !['normal', 'preferred'].includes(claim.rank ?? '')) {
+            return undefined;
+        }
+        return value.id;
+    });
+    if (values.some(value => value === undefined) || new Set(values).size !== claims.length) return { ambiguous: true };
+    if (claims.length === 1) return { current: values[0], ambiguous: false };
+    const preferred = claims.map((claim, index) => claim.rank === 'preferred' ? index : -1).filter(index => index !== -1);
+    return preferred.length === 1 ? { current: values[preferred[0]], ambiguous: false } : { ambiguous: true };
+}
+
 /** Index every recorded value, even deprecated ones: they may identify historical installations.
  * Any multi-valued, non-normal or non-value identity claim needs human review. */
 export function registryRow(item: string, claims: Claims): RegistryRow {
@@ -24,14 +47,15 @@ export function registryRow(item: string, claims: Claims): RegistryRow {
     const hosts = claimTexts(claims.P2);
     const ids = claimTexts(claims.P54);
     const status = claimTexts(claims.P13);
+    const selectedStatus = selectCurrentStatus(claims.P13);
     const types = claimTexts(claims.P3);
-    let ambiguous = ['P1', 'P2', 'P3', 'P13', 'P54'].some(p =>
+    let ambiguous = selectedStatus.ambiguous || ['P1', 'P2', 'P3', 'P54'].some(p =>
         (claims[p]?.length ?? 0) > 1 || (claims[p] ?? []).some(c => c.rank !== 'normal' || c.mainsnak?.snaktype !== 'value'),
     );
     for (const site of sites) {
         try { normalizeHostname(site); if (new URL(site).port) ambiguous = true; } catch { ambiguous = true; }
     }
-    return { item, sites, ids, hosts, status, types, ambiguous };
+    return { item, sites, ids, hosts, status, ...(selectedStatus.current && { currentStatus: selectedStatus.current }), types, ambiguous };
 }
 
 /** Direct Action API reads, avoiding stale query-service data or collapsing duplicate claims. */
@@ -105,8 +129,8 @@ export function planCloudImport(candidates: WikiCandidate[], rows: RegistryRow[]
             const row = registry[0];
             if (row.ambiguous || row.hosts[0] !== 'Q8' || row.types[0] !== 'Q10' ||
                 row.ids[0] !== providerId || !domains.get(domain)?.includes(row)) {
-                results.push({ ...base, action: 'review', reason: 'Hostname, provider ID, type or host mismatch/ambiguity' });
-            } else if (row.status[0] !== 'Q54') {
+                results.push({ ...base, action: 'review', reason: 'Hostname, provider ID, type, host or status mismatch/ambiguity' });
+            } else if (row.currentStatus !== 'Q54') {
                 results.push({ ...base, action: 'review', reason: 'Listed by provider but registry activity status is not active' });
             } else {
                 results.push({ ...base, action: 'existing', reason: 'Unique hostname and provider ID match; no edits' });
@@ -114,17 +138,26 @@ export function planCloudImport(candidates: WikiCandidate[], rows: RegistryRow[]
         }
     }
     for (const row of rows) {
-        if ((!row.hosts.includes('Q8') && !row.ids.some(Boolean)) || matched.has(row.item) || (row.status.length === 1 && row.status[0] === 'Q57')) continue;
+        if ((!row.hosts.includes('Q8') && !row.ids.some(Boolean)) || matched.has(row.item) || (!row.ambiguous && row.currentStatus === 'Q57')) continue;
         results.push({ action: 'absent', reason: 'Absent from public provider list; NOT proof of deletion, review only', site: row.sites[0], providerId: row.ids[0], registry: [row] });
     }
     return results;
 }
 
+export function cloudSiteinfoUrl(site: string): URL {
+    const api = new URL('/w/api.php', site);
+    api.search = new URLSearchParams({ action: 'query', meta: 'siteinfo', siprop: 'namespaces|general', format: 'json', formatversion: '2' }).toString();
+    return api;
+}
+
 /** Only verify genuinely new sites; use same-host public requests with no credentials.
  * Cloud directory presence alone is not proof of a live MediaWiki/Wikibase. */
-export async function verifyCloudCandidate(candidate: WikiCandidate, fetchImpl: typeof fetch = publicSnapshotFetch): Promise<WikiCandidate> {
-    const api = new URL('/w/api.php', candidate.site);
-    api.search = new URLSearchParams({ action: 'query', meta: 'siteinfo', siprop: 'namespaces|general', format: 'json', formatversion: '2' }).toString();
+export async function verifyCloudCandidate(
+    candidate: WikiCandidate,
+    fetchImpl: typeof fetch = publicSnapshotFetch,
+    now: () => Date = () => new Date(),
+): Promise<WikiCandidate> {
+    const api = cloudSiteinfoUrl(candidate.site);
     const response = await fetchImpl(api, { signal: AbortSignal.timeout(25_000), headers: { 'User-Agent': UA } });
     if (!response.ok || (response.url && normalizeHostname(response.url) !== normalizeHostname(candidate.site))) throw new Error('Candidate API unavailable or redirected');
     const payload = await response.json() as { error?: unknown; query?: Record<string, unknown> };
@@ -133,7 +166,18 @@ export async function verifyCloudCandidate(candidate: WikiCandidate, fetchImpl: 
     if (!info.values.P57 || info.itemNamespace === undefined || info.propertyNamespace === undefined) throw new Error('Candidate has no confirmed Wikibase namespaces');
     const general = payload.query.general as { server?: string; mainpage?: string; articlepath?: string };
     if (!general.server || normalizeHostname(new URL(general.server, candidate.site).toString()) !== normalizeHostname(candidate.site)) throw new Error('MediaWiki reports a different hostname');
-    const claims = { ...candidate.claims };
+    // Record when the successful siteinfo observation was made, not when
+    // the provider listing started or the item was eventually created.
+    const day = now().toISOString().slice(0, 10);
+    const claims: NonNullable<WikiCandidate['claims']> = {
+        ...candidate.claims,
+        P13: {
+            value: 'Q54',
+            rank: 'normal',
+            qualifiers: { P50: day },
+            references: [{ P21: api.href, P22: day }],
+        },
+    };
     delete claims.P49;
     if (general.mainpage && general.articlepath?.includes('$1')) {
         const mainPage = new URL(general.articlepath.replace('$1', encodeURIComponent(general.mainpage.replace(/ /g, '_'))), candidate.site);
