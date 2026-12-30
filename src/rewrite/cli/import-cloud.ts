@@ -26,7 +26,8 @@ async function main(args = process.argv.slice(2)) {
     const registry = await loadCloudRegistry(api);
     const plan = planCloudImport(provider, registry);
     console.error(`Complete provider listing: ${provider.length}; registry entities: ${registry.length}; ${write ? 'write-new-only' : 'dry-run'}`);
-    const selected = plan.filter(row => !filter || row.site?.toLowerCase().includes(filter));
+    const selected = plan.filter(row => !filter || row.site?.toLowerCase().includes(filter) ||
+        (row.action === 'absent' && row.registry.some(registry => registry.sites.some(site => site.toLowerCase().includes(filter)))));
     const newCandidates = selected.filter(row => row.action === 'new').slice(0, limit);
     const verified = new Map<string, Awaited<ReturnType<typeof verifyCloudCandidate>>>();
     for (const row of newCandidates) {
@@ -51,6 +52,7 @@ async function main(args = process.argv.slice(2)) {
     }
     const observedAt = new Date().toISOString();
     const summary: Record<string, number> = {};
+    const absentByCategory: Record<string, number> = {};
     for (const row of selected) {
         let action: string = row.action;
         let item: string | undefined;
@@ -64,12 +66,14 @@ async function main(args = process.argv.slice(2)) {
             } else action = 'would-create';
         }
         summary[action] = (summary[action] ?? 0) + 1;
+        if (row.absenceCategory) absentByCategory[row.absenceCategory] = (absentByCategory[row.absenceCategory] ?? 0) + 1;
         console.log(JSON.stringify({ ...row, action, ...(item && { item }),
             ...(verified.has(row.providerId!) && { candidate: verified.get(row.providerId!) }),
             evidence: { provider: 'https://www.wikibase.cloud/api/wiki', listingStartedAt, listingCompletedAt, observedAt, registry: api.href,
                 ...(verified.has(row.providerId!) && row.site && { verifiedApi: cloudSiteinfoUrl(row.site).href }) } }));
     }
     console.error(JSON.stringify(summary));
+    if (summary.absent) console.error(JSON.stringify({ absentByCategory }));
 }
 
 main().catch(error => {
