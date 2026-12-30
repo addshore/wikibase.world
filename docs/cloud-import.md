@@ -69,7 +69,16 @@ not lock out other users' simultaneously created items. A failed registry read
 (in either the initial or pre-write recheck pass) still stops the import:
 the error identifies the pass, failing batch number and item IDs, HTTP
 status if available, and Retry-After if provided, without response bodies.
-No retry policy or write behavior is changed. No existing
+Both registry passes share a serialized GET transport, with at least two
+seconds between request starts (including namespace, enumeration and entity
+reads). On HTTP 429 it retries up to three times: respect Retry-After in
+seconds or HTTP-date form, otherwise wait 15, 30 and 60 seconds. A single
+request's entire retry budget is three minutes; a Retry-After delay that
+exceeds the remaining budget stops the run, never retries early. Each
+attempt retains its own timeout. Cloud registry enumeration uses this same
+429-only retry policy instead of the snapshot helper's nested retries.
+Other non-429 errors stop the read; retries and final failures are logged.
+The writer is not passed this transport. No existing
 statements are edited, no deletion or merging, and no scheduling is enabled.
 
 For lifecycle decisions, inspect the evidence in the report and separately

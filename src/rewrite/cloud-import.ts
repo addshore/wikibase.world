@@ -113,7 +113,8 @@ export async function loadCloudRegistry(
     const prefix = `Registry read [${phase}]`;
     let ids: string[];
     try {
-        ids = await discoverItemIds(api, fetchImpl);
+        // The Cloud registry transport owns its bounded retry budget. Do not nest retries.
+        ids = await discoverItemIds(api, fetchImpl, { retryTransient: false });
     } catch (error) {
         const knownMessages = ['Registry has no item namespace', 'Incomplete registry enumeration', 'Repeated registry continuation', 'Redirected to a different host', 'API error'];
         const reason = error instanceof Error && (/^HTTP \d{3}$/.test(error.message) || knownMessages.includes(error.message))

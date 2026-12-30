@@ -1,5 +1,6 @@
 import { createWikibaseCloudSource } from '../sources/cloud.js';
 import { createWikibaseWriter } from '../wikibase-writer.js';
+import { createCloudRegistryFetch } from '../cloud-registry-fetch.js';
 import { cloudSiteinfoUrl, loadCloudRegistry, planCloudImport, verifyCloudCandidate } from '../cloud-import.js';
 
 async function main(args = process.argv.slice(2)) {
@@ -23,7 +24,8 @@ async function main(args = process.argv.slice(2)) {
     const provider = await createWikibaseCloudSource().discover();
     const listingCompletedAt = new Date().toISOString();
     console.error(`Complete provider listing: ${provider.length} sites; loading registry`);
-    const registry = await loadCloudRegistry(api);
+    const registryFetch = createCloudRegistryFetch({ origin: api.origin });
+    const registry = await loadCloudRegistry(api, registryFetch('initial'));
     const plan = planCloudImport(provider, registry);
     console.error(`Complete provider listing: ${provider.length}; registry entities: ${registry.length}; ${write ? 'write-new-only' : 'dry-run'}`);
     const selected = plan.filter(row => !filter || row.site?.toLowerCase().includes(filter) ||
@@ -41,7 +43,7 @@ async function main(args = process.argv.slice(2)) {
     // Re-read the registry after verification, before any writes, to detect changes while
     // planning. There is no database-wide lock against other users' simultaneous creations.
     if (writer && verified.size) {
-        const refreshed = planCloudImport(provider, await loadCloudRegistry(api, undefined, 'pre-write-recheck'));
+        const refreshed = planCloudImport(provider, await loadCloudRegistry(api, registryFetch('pre-write-recheck'), 'pre-write-recheck'));
         for (const row of refreshed) {
             if (row.providerId && row.action !== 'new' && verified.has(row.providerId)) {
                 verified.delete(row.providerId);
