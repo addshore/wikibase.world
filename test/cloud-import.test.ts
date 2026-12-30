@@ -48,6 +48,79 @@ describe('standalone cloud planner', () => {
         assert.deepEqual(plan.map(r => r.action), ['review', 'absent']);
         assert.match(plan[1].reason, /NOT proof of deletion/);
     });
+    it('separates default Cloud hostname checks from custom and lookalike domains', () => {
+        const provider = [candidate('https://listed.wikibase.cloud', '99')];
+        const registry = [
+            row('Q1', 'https://EXAMPLE.wikibase.cloud./wiki/Main_Page', '1'),
+            row('Q2', 'https://wikibae.de', '2'),
+            row('Q3', 'https://foo.wikibase.cloud.evil.example', '3'),
+            row('Q4', 'https://fake-wikibase.cloud', '4'),
+            row('Q5', 'https://wikibase.cloud', '5'),
+            row('Q6', 'https://nested.example.wikibase.cloud', '6'),
+            row('Q7', 'https://other.example/?url=https://foo.wikibase.cloud', '7'),
+        ];
+        const absent = planCloudImport(provider, registry).filter(r => r.action === 'absent');
+        assert.deepEqual(absent.map(r => r.absenceCategory), [
+            'cloud-domain-check', 'custom-domain-check', 'custom-domain-check',
+            'custom-domain-check', 'custom-domain-check', 'custom-domain-check', 'custom-domain-check',
+        ]);
+        assert.ok(absent.every(r => r.reason.includes('NOT proof of deletion')));
+    });
+    it('retains evidence for historical hosts and known offline availability, regardless of rank order', () => {
+        const provider = [candidate('https://listed.wikibase.cloud', '99')];
+        const q12 = {
+            P1: property('https://other.wikibase.cloud'), P2: property({ id: 'Q8' }),
+            P3: property({ id: 'Q10' }), P54: property('422'),
+            P13: [{ ...property({ id: 'Q54' })[0], rank: 'deprecated' }, { ...property({ id: 'Q57' })[0], rank: 'preferred' }],
+        };
+        const q13 = {
+            P1: [{ ...property('https://domains.wikibase.cloud')[0], rank: 'deprecated' }, { ...property('https://internetdomains.wiki')[0], rank: 'preferred' }],
+            P2: [{ ...property({ id: 'Q8' })[0], rank: 'deprecated' }, { ...property({ id: 'Q118' })[0], rank: 'preferred' }],
+            P3: property({ id: 'Q10' }), P54: property('501'), P13: property({ id: 'Q54' }),
+        };
+        const absent = planCloudImport(provider, [
+            registryRow('Q12', q12), registryRow('Q13', q13),
+            registryRow('Q12', { ...q12, P13: [...q12.P13].reverse() }),
+            registryRow('Q13', { ...q13, P1: [...q13.P1].reverse(), P2: [...q13.P2].reverse() }),
+        ]).filter(r => r.action === 'absent');
+        assert.equal(absent.length, 4);
+        assert.ok(absent.every(r => r.absenceCategory === 'not-current'));
+        assert.equal(absent[0].registry[0].ranked.availability, 'Q57');
+        assert.equal(absent[1].site, 'https://internetdomains.wiki');
+        assert.deepEqual(absent[1].registry[0].hosts, ['Q8', 'Q118']);
+        assert.deepEqual(absent[1].registry[0].sites, ['https://domains.wikibase.cloud', 'https://internetdomains.wiki']);
+        assert.equal(absent[3].site, 'https://internetdomains.wiki');
+    });
+    it('keeps permanently offline installations with duplicate IDs or hosts out of default-domain checks', () => {
+        const provider = [candidate('https://listed.wikibase.cloud', '99')];
+        const base = {
+            P1: property('https://old.wikibase.cloud'), P2: property({ id: 'Q8' }),
+            P3: property({ id: 'Q10' }), P54: property('1'), P13: property({ id: 'Q57' }),
+        };
+        const absent = planCloudImport(provider, [
+            registryRow('Q1843', { ...base, P54: [...property('1'), ...property('2')] }),
+            registryRow('Q2541', { ...base, P2: [...property({ id: 'Q8' }), ...property({ id: 'Q118' })] }),
+        ]).filter(r => r.action === 'absent');
+        assert.equal(absent.length, 2);
+        assert.ok(absent.every(r => r.absenceCategory === 'not-current' && r.registry[0].ambiguous));
+    });
+    it('does not count absent ambiguous or conflicting registry identities as status-check candidates', () => {
+        const provider = [candidate('https://listed.wikibase.cloud', '99')];
+        const registry = [
+            row('Q1', 'https://one.wikibase.cloud', '1'),
+            row('Q2', 'https://one.wikibase.cloud', '2'),
+            row('Q3', 'https://three.wikibase.cloud', '3'),
+            row('Q4', 'https://four.wikibase.cloud', '3'),
+            registryRow('Q5', { P1: property('https://five.wikibase.cloud'), P2: property({ id: 'Q8' }), P3: property({ id: 'Q10' }), P13: property({ id: 'Q54' }) }),
+            registryRow('Q6', { P1: [...property('https://six.wikibase.cloud'), ...property('https://six.example')], P2: property({ id: 'Q8' }), P3: property({ id: 'Q10' }), P13: property({ id: 'Q54' }), P54: property('6') }),
+            row('Q7', 'https://seven.wikibase.cloud', '7', 'Q56'),
+        ];
+        const absent = planCloudImport(provider, registry).filter(r => r.action === 'absent');
+        assert.equal(absent.length, 7);
+        assert.ok(absent.every(r => r.absenceCategory === 'ambiguous'));
+        assert.equal(absent[5].site, undefined);
+        assert.deepEqual(absent[5].registry[0].sites, ['https://six.wikibase.cloud', 'https://six.example']);
+    });
     it('selects one preferred current status alongside distinct normal history, in either order', () => {
         const site = candidate('https://here.example', '1');
         const active = { ...property({ id: 'Q54' })[0], rank: 'preferred' };

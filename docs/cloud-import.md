@@ -43,6 +43,22 @@ matching registry items in the JSONL artifact.
   the complete public listing, except those already marked permanently
   offline. The listing cannot distinguish deletion from a private, disabled,
   migrated or hidden site. Report only; never set P13=Q57 automatically.
+  Existing absence rows are separated in the artifact and Actions summary by
+  recommended follow-up:
+  - **cloud-domain-check:** uniquely identified current active Cloud wiki on
+    an exact single-label `*.wikibase.cloud` hostname; further direct
+    availability checking is needed.
+  - **custom-domain-check:** equally unambiguous current Cloud identity on
+    a custom/non-default hostname; independent URL and installation
+    verification is needed.
+  - **not-current:** the currently ranked host is not Cloud (historical
+    Cloud identity) or the currently ranked status is permanently offline.
+  - **ambiguous:** identity, hosting, provider ID, hostname or current status
+    is unclear, so it is not a status-check candidate.
+
+  Full recorded site, host, ID and status values remain visible; the ranked
+  hints are for this report only and never weaken matching protections.
+  The importer does not probe existing sites in any category.
 - **Deferred:** a new candidate outside the verification limit.
 
 Only explicitly enabling write mode creates verified new items. It requires

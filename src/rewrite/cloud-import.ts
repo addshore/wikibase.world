@@ -6,7 +6,8 @@ import { normalizeHostname } from './sources/cloud.js';
 const UA = 'WikibaseWorld-Addbot-Cloud/1.0 (https://github.com/addshore/wikibase.world)';
 type Claim = { rank?: string; mainsnak?: { snaktype?: string; datatype?: string; datavalue?: { type?: string; value?: unknown } } };
 type Claims = Record<string, Claim[]>;
-type RegistryRow = { item: string; hosts: string[]; ids: string[]; sites: string[]; status: string[]; currentStatus?: string; types: string[]; ambiguous: boolean };
+type RankedIdentity = { site?: string; host?: string; providerId?: string; availability?: string };
+type RegistryRow = { item: string; ranked: RankedIdentity; hosts: string[]; ids: string[]; sites: string[]; status: string[]; currentStatus?: string; types: string[]; ambiguous: boolean };
 
 function claimTexts(claims: Claim[] = []): string[] {
     return claims.map(c => {
@@ -40,6 +41,20 @@ function selectCurrentStatus(claims: Claim[] = []): { current?: string; ambiguou
     return preferred.length === 1 ? { current: values[preferred[0]], ambiguous: false } : { ambiguous: true };
 }
 
+
+// Best-rank observations are useful only for classifying already historical
+// installations in the absence report. They never relax the stricter
+// identity checks used for matching or creating items.
+function rankedValue(claims: Claim[] = [], item = false): string | undefined {
+    const preferred = claims.filter(c => c.rank === 'preferred');
+    const best = preferred.length ? preferred : claims.filter(c => c.rank === 'normal');
+    if (best.length !== 1 || best[0].mainsnak?.snaktype !== 'value') return undefined;
+    const value = best[0].mainsnak.datavalue?.value;
+    if (!item) return typeof value === 'string' && value ? value : undefined;
+    if (value && typeof value === 'object' && 'id' in value && typeof value.id === 'string' && /^Q[1-9]\d*$/.test(value.id)) return value.id;
+    return undefined;
+}
+
 /** Index every recorded value, even deprecated ones: they may identify historical installations.
  * Any multi-valued, non-normal or non-value identity claim needs human review. */
 export function registryRow(item: string, claims: Claims): RegistryRow {
@@ -55,7 +70,13 @@ export function registryRow(item: string, claims: Claims): RegistryRow {
     for (const site of sites) {
         try { normalizeHostname(site); if (new URL(site).port) ambiguous = true; } catch { ambiguous = true; }
     }
-    return { item, sites, ids, hosts, status, ...(selectedStatus.current && { currentStatus: selectedStatus.current }), types, ambiguous };
+    const ranked = {
+        site: rankedValue(claims.P1),
+        host: rankedValue(claims.P2, true),
+        providerId: rankedValue(claims.P54),
+        availability: rankedValue(claims.P13, true),
+    };
+    return { item, ranked, sites, ids, hosts, status, ...(selectedStatus.current && { currentStatus: selectedStatus.current }), types, ambiguous };
 }
 
 /** Direct Action API reads, avoiding stale query-service data or collapsing duplicate claims. */
@@ -80,14 +101,47 @@ export async function loadCloudRegistry(api: URL, fetchImpl: typeof fetch = glob
     return rows;
 }
 
+export type AbsenceCategory = 'cloud-domain-check' | 'custom-domain-check' | 'not-current' | 'ambiguous';
 export type CloudPlan = {
     action: 'existing' | 'new' | 'review' | 'absent';
     reason: string;
+    absenceCategory?: AbsenceCategory;
     site?: string;
     providerId?: string;
     registry: RegistryRow[];
     candidate?: WikiCandidate;
 };
+
+/** Determine which absent rows warrant a further check, never an edit. */
+function assessAbsence(
+    row: RegistryRow,
+    domains: Map<string, RegistryRow[]>,
+    ids: Map<string, RegistryRow[]>,
+): { absenceCategory: AbsenceCategory; detail: string } {
+    const { ranked } = row;
+    if (ranked.host && ranked.host !== 'Q8') {
+        return { absenceCategory: 'not-current', detail: 'Current ranked host is not Wikibase Cloud; historical identity only' };
+    }
+    if (ranked.availability === 'Q57') {
+        return { absenceCategory: 'not-current', detail: 'Current ranked availability is already permanently offline' };
+    }
+    if (row.ambiguous || row.hosts.length !== 1 || row.hosts[0] !== 'Q8' ||
+        row.types.length !== 1 || row.types[0] !== 'Q10' || row.currentStatus !== 'Q54' ||
+        row.ids.length !== 1 || !ranked.providerId || !/^[1-9]\d*$/.test(ranked.providerId) ||
+        row.sites.length !== 1 || !ranked.site) {
+        return { absenceCategory: 'ambiguous', detail: 'Current Cloud identity or active status is not unambiguous; not a status-check candidate' };
+    }
+    const hostname = normalizeHostname(ranked.site);
+    if (domains.get(hostname)?.length !== 1 || ids.get(ranked.providerId)?.length !== 1) {
+        return { absenceCategory: 'ambiguous', detail: 'Duplicate/conflicting registry hostname or provider ID; not a status-check candidate' };
+    }
+    // A default Cloud wiki uses one subdomain label, not an arbitrary string
+    // containing wikibase.cloud (nor the provider's root domain).
+    if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.wikibase\.cloud$/.test(hostname)) {
+        return { absenceCategory: 'cloud-domain-check', detail: 'Current default Cloud hostname; further direct availability check needed' };
+    }
+    return { absenceCategory: 'custom-domain-check', detail: 'Custom or non-default hostname; independent URL/installation verification needed' };
+}
 
 /** Only a unique matching hostname AND provider ID establishes identity. */
 export function planCloudImport(candidates: WikiCandidate[], rows: RegistryRow[]): CloudPlan[] {
@@ -139,7 +193,12 @@ export function planCloudImport(candidates: WikiCandidate[], rows: RegistryRow[]
     }
     for (const row of rows) {
         if ((!row.hosts.includes('Q8') && !row.ids.some(Boolean)) || matched.has(row.item) || (!row.ambiguous && row.currentStatus === 'Q57')) continue;
-        results.push({ action: 'absent', reason: 'Absent from public provider list; NOT proof of deletion, review only', site: row.sites[0], providerId: row.ids[0], registry: [row] });
+        const { absenceCategory, detail } = assessAbsence(row, domains, ids);
+        results.push({
+            action: 'absent', absenceCategory,
+            reason: `Absent from public provider list; NOT proof of deletion, review only. ${detail}`,
+            site: row.ranked.site, providerId: row.ranked.providerId, registry: [row],
+        });
     }
     return results;
 }
