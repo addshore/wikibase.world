@@ -1,0 +1,51 @@
+# Wikibase Cloud import
+
+[Manual GitHub Actions workflow](../.github/workflows/cloud-import.yml) ·
+[CLI](../src/rewrite/cli/import-cloud.ts) ·
+[Planner](../src/rewrite/cloud-import.ts)
+
+This is independent of the general rewrite importer and snapshot workflow.
+
+```sh
+npm ci
+npm run import:cloud -- --limit=10
+npm run import:cloud -- --filter=example.wikibase.cloud
+```
+
+The default is a read-only dry run against Wikibase World. The workflow
+defaults to verifying at most 25 new candidates (blank limit means all).
+The filter and limit only select output/verification after obtaining a full
+provider listing and registry inventory. Every plan row includes evidence and
+matching registry items in the JSONL artifact.
+
+- The public [Cloud directory API](https://www.wikibase.cloud/api/wiki) reports
+  provider ID, hostname and site name, with pagination metadata. Fetch all
+  pages (maximum 100 per request), reject missing/empty/inconsistent pages,
+  changed totals and repeated IDs. A failed listing yields no write plan.
+- Read Wikibase World's Action API directly (not SPARQL) to include all recorded
+  provider IDs and hostnames, including historical/conflicting values.
+- **Existing:** a unique exact provider ID (P54) and normalized hostname (P1),
+  hosted by Q8, type Q10 and active Q54. No update and no request to the site.
+- **New:** neither ID nor hostname occurs in the registry. Verify only those
+  new sites using the public Action API; require Wikibase namespaces and
+  the expected host. Use the provider name/domain, P1 site, P2 host,
+  P3 type, P13 active, P54 provider ID and P49 main-page URL when confirmed.
+- **Review:** duplicate/conflicting identity, missing ID, changed host/domain,
+  differing activity status or failed candidate verification. Never merge,
+  modify a conflicting P54 or reactivate a historical installation.
+- **Absent:** an existing Cloud-linked installation that is not present in
+  the complete public listing, except those already marked permanently
+  offline. The listing cannot distinguish deletion from a private, disabled,
+  migrated or hidden site. Report only; never set P13=Q57 automatically.
+- **Deferred:** a new candidate outside the verification limit.
+
+Only explicitly enabling write mode creates verified new items. It requires
+Wikibase World Addbot credentials (`TARGET_WIKIBASE_USERNAME`,
+`TARGET_WIKIBASE_PASSWORD`), provided by workflow secrets. Before creation,
+the registry is re-read for conflicts introduced while verifying. This does
+not lock out other users' simultaneously created items. No existing
+statements are edited, no deletion or merging, and no scheduling is enabled.
+
+For lifecycle decisions, inspect the evidence in the report and separately
+confirm the identity and state of an installation. Do not use the retired
+legacy `cmd/import-cloud.js` to apply lifecycle changes.

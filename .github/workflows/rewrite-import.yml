@@ -6,10 +6,9 @@ on:
       source:
         description: Discovery source to run
         required: true
-        default: cloud
+        default: miraheze
         type: choice
         options:
-          - cloud
           - google
           - miraheze
           - url-list
@@ -88,9 +87,6 @@ jobs:
           fi
 
           case "$IMPORT_SOURCE" in
-            cloud)
-              npm run import:cloud -- "${args[@]}"
-              ;;
             google)
               npm run import:google -- "${args[@]}"
               ;;

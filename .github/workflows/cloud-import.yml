@@ -1,0 +1,76 @@
+name: Wikibase Cloud import
+
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: Optional site URL substring
+        required: false
+        default: ''
+        type: string
+      limit:
+        description: Maximum new candidates to verify/import (blank means all)
+        required: false
+        default: '25'
+        type: string
+      write:
+        description: Create only verified, unambiguous new sites as Addbot
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wikibase-world-cloud-import
+  cancel-in-progress: false
+
+jobs:
+  cloud-import:
+    if: github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: |
+          npm run typecheck
+          npm run lint
+          node --import tsx --test test/cloud*.test.ts
+      - name: Plan import and review lifecycle changes
+        env:
+          CLOUD_FILTER: ${{ inputs.filter }}
+          CLOUD_LIMIT: ${{ inputs.limit }}
+          CLOUD_WRITE: ${{ inputs.write }}
+          TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
+          TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
+        run: |
+          set -o pipefail
+          args=()
+          if [[ -n "$CLOUD_FILTER" ]]; then args+=("--filter=$CLOUD_FILTER"); fi
+          if [[ -n "$CLOUD_LIMIT" ]]; then args+=("--limit=$CLOUD_LIMIT"); fi
+          if [[ "$CLOUD_WRITE" == "true" ]]; then args+=(--write); fi
+          node --import tsx src/rewrite/cli/import-cloud.ts "${args[@]}" | tee cloud-import.jsonl
+      - name: Summarize plan
+        if: always()
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          if (!fs.existsSync('cloud-import.jsonl')) process.exit(0);
+          const rows = fs.readFileSync('cloud-import.jsonl', 'utf8').split('\n').filter(Boolean).map(JSON.parse);
+          const counts = rows.reduce((acc, r) => { acc[r.action] = (acc[r.action] || 0) + 1; return acc; }, {});
+          const text = Object.entries(counts).map(([action, count]) => `- ${action}: ${count}`).join('\n');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Wikibase Cloud import\n${text}\n\nSee JSONL artifact for evidence, conflicts and absent sites. Absence is review-only.\n`);
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloud-import-plan
+          path: cloud-import.jsonl
+          retention-days: 14
+          if-no-files-found: ignore
