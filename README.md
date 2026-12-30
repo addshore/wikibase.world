@@ -8,8 +8,8 @@ https://wikibase.world/wiki/Special:Contributions/Addbot
 
 | Workflow | Purpose | Schedule | Trigger |
 | --- | --- | --- | --- |
-| [Wikibase snapshots](docs/snapshot.md) | Software and statistics scrape (dry-run by default) | None | Manual (all or explicit IDs) |
-| [Wikibase Cloud import](docs/cloud-import.md) | Import verified new Cloud sites and review lifecycle changes | None | Manual |
+| [Wikibase snapshots](docs/snapshot.md) | Software/statistics scrape (manual dry-run by default) | Mondays 03:00 UK | Scheduled writes (all), manual (all or explicit IDs) |
+| [Wikibase Cloud import](docs/cloud-import.md) | Import verified new Cloud sites and review lifecycle changes | Alternate dates from 1 Jan 2027, 12:17 UK | Scheduled writes (350 candidate limit), manual |
 | Rewrite Wiki Import | Discover/import Google, Miraheze, or a URL list | None | Manual |
 | Rewrite Wiki Sync | Synchronize existing Wikibase World items | None | Manual |
 | Test / Lint | Validate the repository | None | Push / pull request |
@@ -28,7 +28,7 @@ existing-item synchronization are added as independently testable steps.
 
 The first replacement paths are wikibase.cloud, Google, Miraheze, and explicit
 URL-list discovery. [Cloud import](docs/cloud-import.md) is now a separate
-manual workflow. It creates verified new sites and reports conflicting or absent
+workflow with scheduled and manual runs. It creates verified new sites and reports conflicting or absent
 installations for review, never changing existing IDs or statuses. Google creates
 items with their domain label, site, and active status; Miraheze maps host, site,
 and banner-derived status. Miraheze synchronizes the activity status.

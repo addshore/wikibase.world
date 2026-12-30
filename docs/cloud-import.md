@@ -1,6 +1,6 @@
 # Wikibase Cloud import
 
-[Manual GitHub Actions workflow](../.github/workflows/cloud-import.yml) ·
+[GitHub Actions workflow](../.github/workflows/cloud-import.yml) ·
 [CLI](../src/rewrite/cli/import-cloud.ts) ·
 [Planner](../src/rewrite/cloud-import.ts)
 
@@ -12,8 +12,19 @@ npm run import:cloud -- --limit=10
 npm run import:cloud -- --filter=example.wikibase.cloud
 ```
 
-The default is a read-only dry run against Wikibase World. The workflow
-defaults to verifying at most 25 new candidates (blank limit means all).
+Manual runs default to a read-only dry run against Wikibase World and verify
+at most 25 new candidates (blank limit means all).
+
+Scheduled runs are at 12:17 UK local time (Europe/London) on alternate UK
+calendar dates starting 1 January 2027. GitHub triggers a lightweight daily
+gate; it permits the importer only on eligible dates, including across
+month/year boundaries and daylight-saving changes. Scheduled runs explicitly
+enable Addbot write mode with a 350-candidate verification/import cap so a
+small set of unresponsive candidates cannot block newer candidates.
+GitHub scheduled starts are best-effort. The actual import and snapshot jobs
+share a concurrency group: no two run together, and pending jobs are queued
+rather than replaced. Skipped gates and snapshot PR tests do not use that
+group.
 The filter and limit only select output/verification after obtaining a full
 provider listing and registry inventory. Every plan row includes evidence and
 matching registry items in the JSONL artifact.
@@ -61,7 +72,8 @@ matching registry items in the JSONL artifact.
   The importer does not probe existing sites in any category.
 - **Deferred:** a new candidate outside the verification limit.
 
-Only explicitly enabling write mode creates verified new items. It requires
+Only write mode creates verified new items; it is enabled automatically for
+scheduled runs or explicitly via the manual checkbox. It requires
 Wikibase World Addbot credentials (`TARGET_WIKIBASE_USERNAME`,
 `TARGET_WIKIBASE_PASSWORD`), provided by workflow secrets. Before creation,
 the registry is re-read for conflicts introduced while verifying. This does
@@ -79,7 +91,7 @@ attempt retains its own timeout. Cloud registry enumeration uses this same
 429-only retry policy instead of the snapshot helper's nested retries.
 Other non-429 errors stop the read; retries and final failures are logged.
 The writer is not passed this transport. No existing
-statements are edited, no deletion or merging, and no scheduling is enabled.
+statements are edited, no deletion or merging, and no automated existing-site status changes are enabled.
 
 For lifecycle decisions, inspect the evidence in the report and separately
 confirm the identity and state of an installation. Do not use the retired
