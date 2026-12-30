@@ -15,14 +15,14 @@ type Query = Record<string, string>;
 type ApiResponse = { error?: { info?: string }; query?: Record<string, unknown>; continue?: Query; entities?: Record<string, { id?: string; claims?: Claims; missing?: string; lastrevid?: number }> };
 const UA = 'WikibaseWorld-Addbot-Snapshot/1.0 (https://github.com/addshore/wikibase.world)';
 
-async function request(api: URL, params: Query, fetchImpl: typeof fetch): Promise<ApiResponse> {
+async function request(api: URL, params: Query, fetchImpl: typeof fetch, retryTransient = true): Promise<ApiResponse> {
     const url = new URL(api);
     url.search = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', ...params }).toString();
     const get = () => fetchImpl(url, { signal: AbortSignal.timeout(25_000), headers: { 'User-Agent': UA } });
     let response = await get();
     // Registry requests are central to the job; a transient overload should not
     // end a large run. Never retry a forbidden request or a write.
-    if (api.hostname === 'wikibase.world' && [429, 502, 503, 504].includes(response.status)) {
+    if (retryTransient && api.hostname === 'wikibase.world' && [429, 502, 503, 504].includes(response.status)) {
         const retryAfter = response.headers.get('retry-after');
         const delay = retryAfter === null ? 5_000 : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
         if (Number.isFinite(delay) && delay <= 30_000) {
@@ -181,15 +181,19 @@ export function targetFromEntity(id: string, claims: Claims): TargetWiki | undef
 }
 
 /** Enumerate existing item pages without SPARQL, excluding redirects. */
-export async function discoverItemIds(api: URL, fetchImpl: typeof fetch = globalThis.fetch): Promise<string[]> {
-    const info = await request(api, { meta: 'siteinfo', siprop: 'namespaces' }, fetchImpl);
+export async function discoverItemIds(
+    api: URL,
+    fetchImpl: typeof fetch = globalThis.fetch,
+    { retryTransient = true }: { retryTransient?: boolean } = {},
+): Promise<string[]> {
+    const info = await request(api, { meta: 'siteinfo', siprop: 'namespaces' }, fetchImpl, retryTransient);
     const namespace = parseSiteinfo(info.query ?? {}).itemNamespace;
     if (namespace === undefined) throw new Error('Registry has no item namespace');
     const ids = new Set<string>();
     const seen = new Set<string>();
     let continuation: Query = {};
     do {
-        const page = await request(api, { list: 'allpages', apnamespace: String(namespace), aplimit: 'max', apfilterredir: 'nonredirects', ...continuation }, fetchImpl);
+        const page = await request(api, { list: 'allpages', apnamespace: String(namespace), aplimit: 'max', apfilterredir: 'nonredirects', ...continuation }, fetchImpl, retryTransient);
         if (!Array.isArray(page.query?.allpages)) throw new Error('Incomplete registry enumeration');
         for (const entry of page.query.allpages) {
             const id = text(record(entry).title)?.match(/(?:^|:)(Q[1-9]\d*)$/)?.[1];
