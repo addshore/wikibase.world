@@ -39,6 +39,14 @@ into a single API request. Remaining property pages are paginated up to
 50,000; partial counts are omitted. If no recent creation is available, it
 tries the creation log. Latest creation is a useful heuristic for highest ID;
 lower estimates are flagged rather than replacing the previous high-water mark.
+Numeric snapshot claims retain the legacy logarithmic update threshold
+(Math.abs(log10(observed) - log10(current)) >= 0.5, roughly a 3.16-fold
+change). Zero/non-zero transitions are updated, except that lower P67
+estimates still require review. The exact observed value is stored when
+an update is warranted; values are not rounded. Software versions update
+whenever they differ. Below-threshold observations are reported as unchanged
+with a reason in the JSONL output.
+
 
 JSON lines report observed values, API location, request count, elapsed time,
 and planned additions/updates, unchanged values, review cases and unavailable

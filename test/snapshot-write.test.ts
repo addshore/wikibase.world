@@ -31,6 +31,20 @@ describe('guarded snapshot writer', () => {
         assert.equal(result.claims.length, 0);
         assert.equal(result.changes.filter(c => c.action === 'review').length, 8);
     });
+    it('writes only significant numeric changes and preserves their exact values', () => {
+        const result = prepareSnapshotWrite({ ...target, claims: {
+            P57: [claim('P57', '1.43.5', 'string')],
+            P58: [claim('P58', { amount: '+100', unit: '1' }, 'quantity')],
+            P59: [claim('P59', { amount: '+1000', unit: '1' }, 'quantity')],
+            P61: [claim('P61', { amount: '+0', unit: '1' }, 'quantity')],
+        } }, { P57: '1.43.6', P58: 101, P59: 3163, P61: 1 });
+        assert.deepEqual(result.claims.map(c => [c.mainsnak.property, c.mainsnak.datavalue.value]), [
+            ['P57', '1.43.6'],
+            ['P59', { amount: '+3163', unit: '1' }],
+            ['P61', { amount: '+1', unit: '1' }],
+        ]);
+        assert.equal(result.changes.find(c => c.property === 'P58')?.action, 'same');
+    });
     it('does nothing on identical replay or an unavailable observation', () => {
         const result = prepareSnapshotWrite({ ...target, claims: { P57: [claim('P57', '1.43', 'string')] } }, { P57: '1.43' });
         assert.deepEqual(result.claims, []);

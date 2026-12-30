@@ -239,6 +239,16 @@ export function planSnapshot(claims: Claims, observed: Snapshot): SnapshotChange
         if (claim.rank !== 'normal' || claim.mainsnak?.snaktype !== 'value' || Object.keys(claim.qualifiers ?? {}).length || claim.references?.length) {
             return { ...base, action: 'review', reason: 'Existing statement has qualifiers, references, non-value or non-normal rank' };
         }
+        // Match the legacy ensureNumericClaim threshold (0.5 log10 units).
+        // Store the exact observed count, but avoid edits for small changes.
+        // Preserve zero transitions and the independent P67 high-water guard.
+        const quantity = record(current);
+        if (typeof normalized === 'number' && typeof value === 'number' &&
+            quantity.unit === '1' && quantity.upperBound === undefined && quantity.lowerBound === undefined &&
+            normalized !== 0 && value !== 0 &&
+            Math.abs(Math.log10(value) - Math.log10(normalized)) < 0.5) {
+            return { ...base, action: 'same', reason: 'Numeric change below legacy logarithmic threshold (0.5)' };
+        }
         return { ...base, action: 'update' };
     });
 }
