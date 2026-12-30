@@ -41,7 +41,7 @@ async function main(args = process.argv.slice(2)) {
     // Re-read the registry after verification, before any writes, to detect changes while
     // planning. There is no database-wide lock against other users' simultaneous creations.
     if (writer && verified.size) {
-        const refreshed = planCloudImport(provider, await loadCloudRegistry(api));
+        const refreshed = planCloudImport(provider, await loadCloudRegistry(api, undefined, 'pre-write-recheck'));
         for (const row of refreshed) {
             if (row.providerId && row.action !== 'new' && verified.has(row.providerId)) {
                 verified.delete(row.providerId);
