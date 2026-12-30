@@ -1,6 +1,9 @@
 name: Wikibase Cloud import
 
 on:
+  schedule:
+    - cron: '17 12 * * *'
+      timezone: Europe/London
   workflow_dispatch:
     inputs:
       filter:
@@ -22,13 +25,32 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: wikibase-world-cloud-import
-  cancel-in-progress: false
-
 jobs:
-  cloud-import:
+  cadence:
+    # Do not acquire a bot concurrency slot on the alternate-day skip gate.
     if: github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.cadence.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Check alternate-day schedule
+        id: cadence
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: node cmd/cloud-import-cadence.js "$EVENT_NAME" >> "$GITHUB_OUTPUT"
+
+  cloud-import:
+    needs: cadence
+    if: needs.cadence.outputs.run == 'true' && github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: wikibase-world-bot-operations
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -44,11 +66,11 @@ jobs:
           node --import tsx --test test/cloud*.test.ts
       - name: Plan import and review lifecycle changes
         env:
-          CLOUD_FILTER: ${{ inputs.filter }}
-          CLOUD_LIMIT: ${{ inputs.limit }}
-          CLOUD_WRITE: ${{ inputs.write }}
-          TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
-          TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
+          CLOUD_FILTER: ${{ github.event_name == 'workflow_dispatch' && inputs.filter || '' }}
+          CLOUD_LIMIT: ${{ github.event_name == 'schedule' && '350' || inputs.limit }}
+          CLOUD_WRITE: ${{ github.event_name == 'schedule' || inputs.write }}
+          TARGET_WIKIBASE_USERNAME: ${{ (github.event_name == 'schedule' || inputs.write) && secrets.WORLD_USERNAME || '' }}
+          TARGET_WIKIBASE_PASSWORD: ${{ (github.event_name == 'schedule' || inputs.write) && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
           args=()

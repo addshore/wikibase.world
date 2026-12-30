@@ -54,8 +54,14 @@ fields. Multiple, qualified, sourced or non-normal-rank claims are flagged
 rather than replaced. No claims are deleted. A failed scrape is not evidence
 that a wiki has permanently closed.
 
-The Action runs manually on main, with an explicit write checkbox. Pull
-requests run tests only. No schedule is enabled. The workflow attaches a
+The Action runs on main every Monday at 03:00 UK local time
+(Europe/London), with `--all --write` using the existing guarded write path.
+Manual runs remain dry-run by default, with an explicit write checkbox.
+Pull requests run tests only. The actual snapshot and Cloud import jobs share
+a concurrency group so they cannot overlap and pending runs are queued;
+PR tests do not use that group. Scheduled starts are best-effort and the
+existing fail-closed write rules and timeout remain in place, including on
+rate-limit errors. The workflow attaches a
 JSONL artifact including skipped/failed items and edits. Four scrapes run
 concurrently; writes are serial and paced.
 
