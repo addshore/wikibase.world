@@ -79,23 +79,82 @@ export function registryRow(item: string, claims: Claims): RegistryRow {
     return { item, ranked, sites, ids, hosts, status, ...(selectedStatus.current && { currentStatus: selectedStatus.current }), types, ambiguous };
 }
 
+export type RegistryReadPhase = 'initial' | 'pre-write-recheck';
+
+// Only emit recognized error kinds/codes, not a fetch exception's arbitrary
+// message (which may contain URLs or other sensitive request details).
+function readErrorKind(error: unknown): string {
+    if (!(error instanceof Error)) return 'Unknown error';
+    const names = ['Error', 'TypeError', 'AbortError', 'TimeoutError', 'SyntaxError', 'FetchError'];
+    const name = names.includes(error.name) ? error.name : 'Error';
+    const cause = error.cause as { code?: unknown } | undefined;
+    const codes = ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN',
+        'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET'];
+    return typeof cause?.code === 'string' && codes.includes(cause.code) ? `${name} (${cause.code})` : name;
+}
+
+function responseDetails(response: Response): string {
+    const retryAfter = response.headers.get('Retry-After');
+    if (retryAfter === null) return `HTTP ${response.status}`;
+    // Retry-After is either delta-seconds or an HTTP date. Do not log
+    // arbitrary header values or response bodies.
+    const date = Date.parse(retryAfter);
+    const safeValue = /^\d{1,9}$/.test(retryAfter) ? retryAfter :
+        Number.isFinite(date) ? new Date(date).toUTCString() : '(invalid value)';
+    return `HTTP ${response.status}; Retry-After: ${safeValue}`;
+}
+
 /** Direct Action API reads, avoiding stale query-service data or collapsing duplicate claims. */
-export async function loadCloudRegistry(api: URL, fetchImpl: typeof fetch = globalThis.fetch): Promise<RegistryRow[]> {
-    const ids = await discoverItemIds(api, fetchImpl);
-    if (!ids.length) throw new Error('Registry item listing unexpectedly empty');
+export async function loadCloudRegistry(
+    api: URL,
+    fetchImpl: typeof fetch = globalThis.fetch,
+    phase: RegistryReadPhase = 'initial',
+): Promise<RegistryRow[]> {
+    const prefix = `Registry read [${phase}]`;
+    let ids: string[];
+    try {
+        ids = await discoverItemIds(api, fetchImpl);
+    } catch (error) {
+        const knownMessages = ['Registry has no item namespace', 'Incomplete registry enumeration', 'Repeated registry continuation', 'Redirected to a different host', 'API error'];
+        const reason = error instanceof Error && (/^HTTP \d{3}$/.test(error.message) || knownMessages.includes(error.message))
+            ? error.message : readErrorKind(error);
+        throw new Error(`${prefix}: Item enumeration failed before registry batches (${reason})`);
+    }
+    if (!ids.length) throw new Error(`${prefix}: Registry item listing unexpectedly empty`);
     const rows: RegistryRow[] = [];
     for (let offset = 0; offset < ids.length; offset += 50) {
         const batch = ids.slice(offset, offset + 50);
+        const context = `${prefix} batch ${offset / 50 + 1}/${Math.ceil(ids.length / 50)} (IDs: ${batch.join(', ')}):`;
         const url = new URL(api);
         url.search = new URLSearchParams({ action: 'wbgetentities', ids: batch.join('|'), props: 'claims', format: 'json', formatversion: '2' }).toString();
-        const response = await fetchImpl(url, { signal: AbortSignal.timeout(30_000), headers: { 'User-Agent': UA } });
-        if (!response.ok || (response.url && new URL(response.url).origin !== api.origin)) throw new Error('Could not read registry batch');
-        const payload = await response.json() as { error?: unknown; entities?: Record<string, { id?: string; claims?: Claims }> };
-        if (payload.error || !payload.entities) throw new Error('Incomplete registry batch');
+        let response: Response;
+        try {
+            response = await fetchImpl(url, { signal: AbortSignal.timeout(30_000), headers: { 'User-Agent': UA } });
+        } catch (error) {
+            throw new Error(`${context} Could not read registry batch (HTTP status unavailable; ${readErrorKind(error)})`);
+        }
+        const details = responseDetails(response);
+        if (!response.ok) throw new Error(`${context} Could not read registry batch (${details})`);
+        if (response.url && new URL(response.url).origin !== api.origin) {
+            throw new Error(`${context} Could not read registry batch (${details}; unexpected response origin)`);
+        }
+        let payload: { error?: unknown; entities?: Record<string, { id?: string; claims?: Claims }> };
+        try {
+            payload = await response.json() as typeof payload;
+        } catch {
+            throw new Error(`${context} Incomplete registry batch (${details}; invalid JSON)`);
+        }
+        if (!payload || payload.error || !payload.entities) {
+            throw new Error(`${context} Incomplete registry batch (${details}; ${payload?.error ? 'API error' : 'missing entities'})`);
+        }
         for (const item of batch) {
             const entity = payload.entities[item];
-            if (entity?.id !== item || !entity.claims) throw new Error(`Incomplete registry entity ${item}`);
-            rows.push(registryRow(item, entity.claims));
+            if (entity?.id !== item || !entity.claims) throw new Error(`${context} Incomplete registry entity ${item} (${details})`);
+            try {
+                rows.push(registryRow(item, entity.claims));
+            } catch (error) {
+                throw new Error(`${context} Could not read registry entity ${item} (${details}; ${readErrorKind(error)})`);
+            }
         }
     }
     return rows;

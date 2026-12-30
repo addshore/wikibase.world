@@ -65,7 +65,11 @@ Only explicitly enabling write mode creates verified new items. It requires
 Wikibase World Addbot credentials (`TARGET_WIKIBASE_USERNAME`,
 `TARGET_WIKIBASE_PASSWORD`), provided by workflow secrets. Before creation,
 the registry is re-read for conflicts introduced while verifying. This does
-not lock out other users' simultaneously created items. No existing
+not lock out other users' simultaneously created items. A failed registry read
+(in either the initial or pre-write recheck pass) still stops the import:
+the error identifies the pass, failing batch number and item IDs, HTTP
+status if available, and Retry-After if provided, without response bodies.
+No retry policy or write behavior is changed. No existing
 statements are edited, no deletion or merging, and no scheduling is enabled.
 
 For lifecycle decisions, inspect the evidence in the report and separately
