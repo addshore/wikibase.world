@@ -25,7 +25,8 @@
     "test:integration": "tsx --test test/integration/*.test.ts",
     "wikibase:test:up": "docker compose -p wikibase-world-integration --env-file compose.wikibase.integration.env -f compose.wikibase.yml up -d",
     "wikibase:test:down": "docker compose -p wikibase-world-integration --env-file compose.wikibase.integration.env -f compose.wikibase.yml down",
-    "wikibase:test:reset": "docker compose -p wikibase-world-integration --env-file compose.wikibase.integration.env -f compose.wikibase.yml down -v"
+    "wikibase:test:reset": "docker compose -p wikibase-world-integration --env-file compose.wikibase.integration.env -f compose.wikibase.yml down -v",
+    "import:metadata": "node --import tsx src/rewrite/cli/import-metadata.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.30.0",

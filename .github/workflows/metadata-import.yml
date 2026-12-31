@@ -1,0 +1,78 @@
+name: Wikibase Metadata import
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Maximum candidates to verify (1–25)
+        required: true
+        default: '10'
+        type: string
+      pairs:
+        description: Reviewed pairs (Q123:456,Q789:101); required for writes
+        required: false
+        default: ''
+        type: string
+      write:
+        description: Add reviewed P53 links only (no new entities)
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  import:
+    if: github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: wikibase-world-bot-operations
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: |
+          npm run typecheck
+          npm run lint
+          node --import tsx --test test/metadata*.test.ts
+      - name: Import Metadata
+        env:
+          METADATA_LIMIT: ${{ inputs.limit }}
+          METADATA_PAIRS: ${{ inputs.pairs }}
+          METADATA_WRITE: ${{ inputs.write }}
+          TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
+          TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
+        run: |
+          set -o pipefail
+          args=("--limit=$METADATA_LIMIT")
+          if [[ -n "$METADATA_PAIRS" ]]; then args+=("--pairs=$METADATA_PAIRS"); fi
+          if [[ "$METADATA_WRITE" == "true" ]]; then args+=(--write); fi
+          node --import tsx src/rewrite/cli/import-metadata.ts "${args[@]}" | tee metadata-import.jsonl
+      - name: Summarize plan
+        if: always()
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          if (!fs.existsSync('metadata-import.jsonl')) process.exit(0);
+          const rows = fs.readFileSync('metadata-import.jsonl', 'utf8').split('\n').filter(Boolean).map(JSON.parse);
+          const counts = rows.reduce((acc, r) => { acc[r.action] = (acc[r.action] || 0) + (r.action === 'deferred' ? r.count : 1); return acc; }, {});
+          const checked = rows.filter(r => r.action === 'verified-link');
+          const writePairs = checked.map(r => r.item + ':' + r.id).join(',');
+          const text = Object.entries(counts).map(([action, count]) => '- ' + action + ': ' + count).join('\n');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Wikibase Metadata import\n' + text +
+            '\n\nVerified pairs (inspect the artifact before approving):\n\n`' + writePairs + '`\n\n' +
+            'Unmatched sites and ambiguous links are report-only; no creation or deletion.\n');
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: metadata-import-plan
+          path: metadata-import.jsonl
+          retention-days: 14
+          if-no-files-found: ignore
