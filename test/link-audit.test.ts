@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { auditWikiLinks, type LinkSite } from '../src/rewrite/link-audit.js';
+import { selectLinkCandidates } from '../src/rewrite/link-candidates.js';
 
 const A='https://source.example',B='https://target.example';
 function site(id:string,baseUrl:string):LinkSite{
@@ -230,4 +231,47 @@ test('qualified formatter declarations use only the mainsnak; conflicts and inco
     assert.equal(uses.length,1);
     assert.equal(uses[0].property,'P5');
     assert.ok(result.reviews.some(x=>x.reason.includes('ambiguous formatter target')));
+});
+
+test('only exact Wikidata HTTPS entity twin is recognized from advertised HTTP concept base',()=>{
+    const a=site('Q100',A), wd=site('Q1','https://www.wikidata.org'), other=site('Q101',B);
+    for(const w of [wd,other]){
+        const general=(w.siteinfo!.query as {general:Record<string,unknown>}).general;
+        general['wikibase-conceptbaseuri']=w.baseUrl.replace('https:','http:')+'/entity/';
+        w.entities!.Q7=entity('Q7',{});
+        w.entities!.P8=entity('P8',{},'string');
+    }
+    wd.entities!.Q9={id:'Q9',missing:''};
+    wd.entities!.Q10={...entity('Q10',{}),redirects:{from:'Q10',to:'Q7'}};
+    wd.entities!.Q11={...entity('Q11',{}),ns:122}; // wrong entity namespace
+    const urls=[
+        'https://www.wikidata.org/entity/Q7','https://www.wikidata.org/entity/P8',
+        'https://www.wikidata.org/entity/Q9','https://www.wikidata.org/entity/Q10',
+        'https://www.wikidata.org/entity/Q11','https://www.wikidata.org/entity/Q12',
+        'https://www.wikidata.org/entity/Q7#fragment','https://www.wikidata.org/entity/Q7?',
+        'https://www.wikidata.org/entity/Q7/','https://www.wikidata.org/entity/L7',
+        'https://www.wikidata.org/entity/Q7?foo=bar','https://www.wikidata.org:443/entity/Q7',
+        'https://www.wikidata.org.evil/entity/Q7','https://wikidata.org/entity/Q7',
+        B+'/entity/Q7','http://www.wikidata.org/entity/Q7',
+    ];
+    a.entities!.Q1=entity('Q1',{P1:urls.map((u,i)=>statement('P1','url',u,'s'+i))});
+    const report=auditWikiLinks({sites:[a,wd,other]});
+    const by=(u:string)=>report.links.find(r=>r.rawUrls.includes(u))!;
+    assert.equal(by(urls[0]).target.existence,'captured');
+    assert.equal(by(urls[1]).target.existence,'captured');
+    assert.equal(by(urls[2]).target.existence,'missing-captured');
+    assert.equal(by(urls[3]).target.existence,'redirect-captured');
+    assert.equal(by(urls[4]).target.existence,'not-checked');
+    assert.equal(by(urls[5]).target.existence,'not-checked');
+    // Default-port spelling may normalize to the same grouped row as the
+    // exact observed URL, so check it independently below as well.
+    for(const u of [...urls.slice(6,11),...urls.slice(12,15)])assert.notEqual(by(u).target.kind,'entity-iri');
+    assert.equal(by(urls[15]).target.existence,'captured');
+    assert.ok(selectLinkCandidates(report,{dataLinks:true,communityLinks:true}).candidates.some(c=>c.type==='data'&&c.target==='Q1'));
+    a.entities!.Q1=entity('Q1',{P1:[statement('P1','url',urls[11])]});
+    assert.notEqual(auditWikiLinks({sites:[a,wd]}).links[0].target.kind,'entity-iri');
+    const general=(wd.siteinfo!.query as {general:Record<string,unknown>}).general;
+    general['wikibase-conceptbaseuri']='http://www.wikidata.org/other/';
+    a.entities!.Q1=entity('Q1',{P1:[statement('P1','url',urls[0])]});
+    assert.notEqual(auditWikiLinks({sites:[a,wd]}).links[0].target.kind,'entity-iri');
 });

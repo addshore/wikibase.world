@@ -68,7 +68,18 @@ function targetEntity(p: Profile, kind: 'entity-iri'|'entity-page', id: string):
     return { kind, site: p.site.id, entity: id, entityKind: expected, existence: exists ? 'captured' : e?.id===id&&Object.hasOwn(e,'missing')?'missing-captured':e?.redirects?'redirect-captured':'not-checked',
         evidence: kind === 'entity-iri' ? 'advertised concept base URI and namespace content model' : 'advertised article path and namespace content model' };
 }
-function targetInProfile(p: Profile, u: URL): Target | undefined {
+function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
+    // Wikidata publishes its HTTP entity concept base, but also serves
+    // the exact HTTPS /entity/<ID> twin. Do not apply this exception to
+    // other hosts, installations, paths, or merely entity-shaped URLs.
+    const wikidataTwin=p.valid&&p.base.href==='https://www.wikidata.org/'&&
+        p.concept?.href==='http://www.wikidata.org/entity/'?
+        raw.match(/^https:\/\/www\.wikidata\.org\/entity\/([QPLE][1-9]\d*)$/)?.[1]:undefined;
+    const twinKind=wikidataTwin&&idKind(wikidataTwin);
+    if(wikidataTwin&&twinKind&&hasModel(p,twinKind)){
+        return {...targetEntity(p,'entity-iri',wikidataTwin),
+            evidence:'Wikidata HTTPS twin of advertised HTTP concept base URI and namespace content model'};
+    }
     if (p.concept && boundary(p.concept, u) && u.origin === p.concept.origin && !u.search && !u.hash) {
         const id = u.pathname.slice(p.concept.pathname.length);
         const k = idKind(id);
@@ -107,7 +118,7 @@ function targetInProfile(p: Profile, u: URL): Target | undefined {
 function resolveTarget(profiles: Profile[], raw: string): Target {
     const u = url(raw);
     if (!u) return {kind:'invalid',evidence:'not a clean HTTP(S) URL'};
-    const matches = profiles.flatMap(p => {const t=targetInProfile(p,u);return t?[{p,t}]:[];});
+    const matches = profiles.flatMap(p => {const t=targetInProfile(p,u,raw);return t?[{p,t}]:[];});
     if (!matches.length) return {kind:'external',evidence:'outside captured site profiles'};
     const strongest = matches.filter(m=>m.t.kind==='entity-iri'||m.t.kind==='entity-page');
     const considered = strongest.length ? strongest : matches.filter(m=>m.p.base.pathname.length===Math.max(...matches.map(x=>x.p.base.pathname.length)));
@@ -249,14 +260,26 @@ export function auditWikiLinks(input:LinkAuditInput) {
         const declarationRoleIds=new Set([...roleList(p,'formatter'),...roleList(p,'target')].map(r=>r.property));
         const decl=declarations(p);
         const byPage=new Map<string,SourcePage>();
+        // Index rendered corroboration by page and normalized destination.
+        // A full census can have thousands of rows; avoid rescanning the
+        // whole graph for every rendered external link. Stable insertion
+        // order preserves the previous first-compatible-row behavior.
+        const rowOrder=new Map<LinkRow,number>(),byDestination=new Map<string,Set<LinkRow>>();
+        const destinationKey=(source:SourcePage,destination:string)=>[source.ns,source.title,destination].join('\u0000');
+        const index=(row:LinkRow,destination:string)=>{
+            const key=destinationKey(row.source,destination);
+            const matches=byDestination.get(key)??new Set<LinkRow>();
+            matches.add(row);byDestination.set(key,matches);
+        };
         const put=(source:SourcePage,raw:string,evidence:Evidence,targetOverride?:Target)=>{
             const target=targetOverride??resolveTarget(profiles,raw);
             const normalized=url(raw)?.href??raw;
             const key=[p.site.id,source.ns,source.title,source.pageid??'',normalized].join('\u0000');
             let row=rows.get(key);
-            if(!row){row={sourceSite:p.site.id,source,url:normalized,rawUrls:[],target,evidence:[],direction:target.site===p.site.id?'same-site':'outbound'};rows.set(key,row);}
+            if(!row){row={sourceSite:p.site.id,source,url:normalized,rawUrls:[],target,evidence:[],direction:target.site===p.site.id?'same-site':'outbound'};rows.set(key,row);rowOrder.set(row,rowOrder.size);index(row,normalized);}
             if(!row.rawUrls.includes(raw))row.rawUrls.push(raw);
             if(!row.evidence.some(e=>JSON.stringify(e)===JSON.stringify(evidence)))row.evidence.push(evidence);
+            for(const alternative of evidence.alternatives??[])index(row,alternative.url);
         };
         for(const [id,entity] of Object.entries(p.site.entities??{})){
             if(entity.id!==id||Object.hasOwn(entity,'missing')||entity.redirects||typeof entity.title!=='string'||!Number.isSafeInteger(entity.ns))continue;
@@ -322,9 +345,9 @@ export function auditWikiLinks(input:LinkAuditInput) {
             const method=source.kind==='page'?'ordinary-page-link':['item','property','lexeme','entityschema'].includes(source.kind)?'entity-rendered-link':'unattributed-rendered-link';
             // Corroborate a structured or formatter alternative without a second edge.
             const normalized=url(link.url)?.href??link.url;
-            const match=[...rows.values()].find(r=>r.sourceSite===p.site.id&&r.source.ns===source.ns&&r.source.title===source.title&&
-                (!r.source.pageid||!source.pageid||r.source.pageid===source.pageid)&&
-                (r.url===normalized||r.evidence.some(e=>e.alternatives?.some(a=>a.url===normalized))));
+            const match=[...(byDestination.get(destinationKey(source,normalized))??[])]
+                .filter(r=>!r.source.pageid||!source.pageid||r.source.pageid===source.pageid)
+                .sort((a,b)=>rowOrder.get(a)!-rowOrder.get(b)!)[0];
             if(match){
                 const corroboration:Evidence={method:'rendered-corroboration',capture:link.capture,value:link.url};
                 if(!match.evidence.some(e=>JSON.stringify(e)===JSON.stringify(corroboration)))match.evidence.push(corroboration);

@@ -78,7 +78,13 @@ The report distinguishes:
 Target recognition uses full URLs, path boundaries, siteinfo article-path
 and namespace model, or the explicitly advertised concept-base URI. A
 different scheme/path, shared installation root, or unverified entity-shaped
-URL remains a candidate rather than a verified entity route. A captured
+URL remains a candidate rather than a verified entity route. The sole
+explicit scheme exception is the exact HTTPS twin of Wikidata’s advertised
+HTTP concept base: a verified installation at `https://www.wikidata.org/`
+advertising `http://www.wikidata.org/entity/` also recognizes exact
+`https://www.wikidata.org/entity/<valid entity ID>` URLs (no query, fragment,
+or extra path), with the matching namespace model. This does not apply to
+other hostnames or installations. A captured
 target entity's existence is distinct from a recognised route; missing
 or redirected targets are flagged. No links are followed or URLs probed.
 

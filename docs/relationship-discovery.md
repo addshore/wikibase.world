@@ -53,7 +53,11 @@ are preserved. Qualifiers on a complete active formatter URL (for example,
 language of work) are ignored for resolving its template. They are not
 additional link evidence or a way to choose between conflicting URLs.
 Other role, rank, malformed-template and target-identity checks are unchanged.
-No local item or property ID is assumed to be a remote ID.
+No local item or property ID is assumed to be a remote ID. The only
+concept-scheme exception is Wikidata’s exact HTTPS entity twin of its
+advertised HTTP concept base (see [link-audit.md](link-audit.md)); the
+registered target Action API must still confirm the exact entity ID and
+namespace.
 For starter links, suspicious ordinary page URLs trigger bounded wikitext
 readback; confirmed stock paragraphs are excluded; partial recognizable
 starter fingerprints are held if source is unavailable rather than
@@ -277,3 +281,56 @@ query completes. No target site requests, edits, inverse additions or
 automatic links follow this diagnostic. For offline replay, supply an
 explicit fixture with `legacyCaptures` keyed by source QID containing
 the separately captured scan metadata and internal hostname counts.
+
+## Full read-only modern acquisition
+
+The default scan above remains deliberately small for a guarded write
+pilot. For a broader investigation select the **full** dispatch switch
+with **write** off, or run locally:
+
+```sh
+npm run --silent discover:links -- --full --items=Q268,Q3931 --limit=2
+```
+
+The source selection and data/community switches still apply. Full mode
+cannot be combined with write, an allowlist, or legacy-only mode. It never
+advertises write-eligible keys. It attempts complete pagination within
+the following explicit scope, without the normal five-page/12-target/
+50-entity sample caps:
+
+- Actual Item, Property and installed Lexeme namespaces: all nonredirected
+  entity pages, 500 per allpages request, hydrated by wbgetentities in
+  50-ID batches immediately after each page. Full entity claims make
+  formatter backlink sampling redundant.
+- Main and those entity namespaces: both HTTPS and HTTP exturlusage,
+  500 links per request until the API cursor ends.
+- Every suspicious ordinary starter page needing source content, in
+  50-page batches, using the same conservative starter policy.
+- All matching **unambiguous online registered target installations**,
+  their siteinfo and all recognized target entity IDs in 50-ID batches.
+  Missing or redirected target entities are not positive data evidence.
+  No observed URL is itself fetched.
+
+Entity, rendered protocol, starter and target coverage are reported
+individually. Complete means the selected acquisition scope exhausted
+its cursors and checked its identified targets; it does not mean a
+transactional snapshot or all possible semantic connections. Unsupported
+namespace/content models, nested lexeme form/sense statements (as distinct
+from top-level Lexeme claims), non-HTTP(S) links, unrecognized formatter
+semantics, external/unverified or ambiguous installations, and changes
+made during a long scan remain outside a complete-coverage claim. The
+normal manifest/formatter and starter/identity checks still apply; old
+hostname matches alone never become typed relationships.
+
+A run-wide 40-minute external-request admission deadline (25-second
+per-request maximum, shortened at deadline) leaves time within the one-hour
+workflow to produce the report. HTTP 429 stops further external requests.
+Malformed/repeated cursors, missing source entities, target lookup
+failures and unfinished phases are marked incomplete, with valid earlier
+observations retained. A source that cannot be profiled is held. Very
+large sites may need a separate run and still may exceed the runtime
+budget. No incomplete or completed scan authorizes deleting existing links.
+
+Offline fixture replay with `--full` requires captured full-coverage
+metadata; an ordinary bounded fixture is held rather than mislabeled
+as exhaustive.

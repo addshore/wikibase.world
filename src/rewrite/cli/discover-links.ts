@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { readWorld, type World, safeImportError,createRegistryGuard } from '../sources/metadata-registry.js';
 import { createCloudRegistryFetch } from '../cloud-registry-fetch.js';
-import { captureRelationshipSource, captureLegacyDepth, createRelationshipTransport, type CaptureResult, type LegacyDepthCapture } from '../relationship-capture.js';
+import { captureRelationshipSource, captureFullRelationshipSource, fullRunBudgetMs, captureLegacyDepth, createRelationshipTransport, type CaptureResult, type LegacyDepthCapture } from '../relationship-capture.js';
 import { itemId, obj, registrySites, planRelationships, type RegistryEntity, type RelationshipSchema, type RegistrySite } from '../relationship-plan.js';
 import { auditWikiLinks, type LinkSite } from '../link-audit.js';
 import { selectLinkCandidates } from '../link-candidates.js';
@@ -21,13 +21,15 @@ export interface LinkRunOptions {
     write:boolean;
     allowlist:string[];
     legacyPages?:number;
+    full?:boolean;
 }
 export function parseOptions(args:string[]):LinkRunOptions{
     const values=new Map<string,string>();
     for(const arg of args){
-        if(arg==='--write'){
-            if(values.has('write'))throw Error('Repeated write option');
-            values.set('write','true');
+        if(arg==='--write'||arg==='--full'){
+            const key=arg.slice(2);
+            if(values.has(key))throw Error('Repeated mode option');
+            values.set(key,'true');
             continue;
         }
         const m=arg.match(/^--(limit|after|items|data-links|community-links|fixture|allowlist|legacy-pages)=(.+)$/);
@@ -62,7 +64,9 @@ export function parseOptions(args:string[]):LinkRunOptions{
         legacyPages!<1||legacyPages!>350||items?.length!==1||write||allowlist.length)){
         throw Error('Legacy depth requires 1–350 pages, one exact source QID and no write or allowlist');
     }
-    return {limit,after,items,dataLinks,communityLinks,fixture:values.get('fixture'),write,allowlist,legacyPages};
+    const full=values.has('full');
+    if(full&&(write||allowlist.length||legacyPages!==undefined))throw Error('Full discovery is read-only and cannot combine with legacy-only mode or allowlist');
+    return {limit,after,items,dataLinks,communityLinks,fixture:values.get('fixture'),write,allowlist,legacyPages,full};
 }
 
 interface Fixture {
@@ -77,6 +81,7 @@ export interface LinkRunDependencies {
     registry:()=>Promise<World[]>;
     capture:(site:RegistrySite,sites:RegistrySite[])=>Promise<CaptureResult>;
     legacyCapture?:(site:RegistrySite,pages:number)=>Promise<LegacyDepthCapture>;
+    fullCapture?:(site:RegistrySite,sites:RegistrySite[])=>Promise<CaptureResult>;
     claims:(ids:string[])=>Promise<RegistryEntity[]>;
     redirects?:(ids:string[],world:World[])=>Promise<ReadonlyMap<string,string>>;
     schema?:RelationshipSchema;
@@ -84,6 +89,8 @@ export interface LinkRunDependencies {
 const key=(s:LinkSite)=>s.id+'|'+new URL(s.baseUrl).origin;
 export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDependencies){
     const legacyMode=options.legacyPages!==undefined;
+    const fullMode=options.full===true;
+    if(fullMode&&(options.write||options.allowlist.length||legacyMode||!deps.fullCapture))throw Error('Full discovery is read-only');
     if(legacyMode&&(!Number.isSafeInteger(options.legacyPages)||options.legacyPages!<1||options.legacyPages!>350||
         options.items?.length!==1||options.after||options.write||options.allowlist.length||!deps.legacyCapture)){
         throw Error('Legacy depth requires a single explicit source and no write');
@@ -92,7 +99,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
     const {online,held}=registrySites(world);
     const byId=new Map(online.map(site=>[site.id,site]));
     const selected=options.items??online.filter(s=>!options.after||Number(s.id.slice(1))>Number(options.after.slice(1))).slice(0,options.limit).map(s=>s.id);
-    const captureRows:{id:string;status:string;limitations:string[];checked?:string;observations?:unknown;selection?:unknown;manifestReview?:CaptureResult['manifestReview'];formatterBackfill?:CaptureResult['formatterBackfill'];legacyDepth?:ReturnType<typeof summarizeLegacyDepth>}[]=[];
+    const captureRows:{id:string;status:string;limitations:string[];checked?:string;observations?:unknown;selection?:unknown;manifestReview?:CaptureResult['manifestReview'];formatterBackfill?:CaptureResult['formatterBackfill'];legacyDepth?:ReturnType<typeof summarizeLegacyDepth>;fullCoverage?:CaptureResult['fullCoverage']}[]=[];
     const successes:CaptureResult[]=[];
     for(const id of selected){
         const source=byId.get(id);
@@ -107,7 +114,8 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
                     limitations:['legacy hostname-only acquisition; no modern capture or target verification'],legacyDepth});
                 continue;
             }
-            const captured=await deps.capture(source,online);
+            const captured=fullMode?await deps.fullCapture!(source,online):await deps.capture(source,online);
+            if(fullMode&&!captured.fullCoverage)throw Error('Full discovery requires full capture evidence');
             if(key(captured.source)!==key({id,baseUrl:source.baseUrl})||!captured.source.siteinfo){
                 throw Error('captured source identity mismatch');
             }
@@ -118,11 +126,11 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
                 throw Error('captured target identity mismatch');
             }
             successes.push(captured);
-            captureRows.push({id,status:captured.complete?'observed':'sampled',limitations:captured.limitations,checked:captured.checked,manifestReview:captured.manifestReview,formatterBackfill:captured.formatterBackfill});
+            captureRows.push({id,status:captured.complete?'observed':fullMode?'incomplete':'sampled',limitations:captured.limitations,checked:captured.checked,manifestReview:captured.manifestReview,formatterBackfill:captured.formatterBackfill,fullCoverage:captured.fullCoverage});
         }catch(error){
             // Captured external data and request errors are not printed as
             // raw arbitrary exception objects. The safe collector reports phase.
-            captureRows.push({id,status:'held',limitations:[error instanceof Error&&/^(?:API HTTP \d+|API request or response validation failed|siteinfo identity or namespace mismatch|incomplete property enumeration|captured source identity mismatch|captured target identity mismatch|HTTP 429: stopping external requests for this run|throttled: further external site requests paused)$/.test(error.message)?error.message:'capture failed or incomplete']});
+            captureRows.push({id,status:'held',limitations:[error instanceof Error&&/^(?:API HTTP \d+|API request or response validation failed|siteinfo identity or namespace mismatch|incomplete property enumeration|captured source identity mismatch|captured target identity mismatch|HTTP 429: stopping external requests for this run|throttled: further external site requests paused|full scan deadline reached)$/.test(error.message)?error.message:'capture failed or incomplete']});
         }
     }
 
@@ -177,10 +185,22 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
     }
 
     const ids=[...new Set(candidates.flatMap(c=>[c.source,c.target]))];
-    const claims=ids.length?await deps.claims(ids):[];
+    const planningLimitations:string[]=[];
+    let claims:RegistryEntity[]=[];
+    try{claims=ids.length?await deps.claims(ids):[];}
+    catch(error){
+        if(!fullMode)throw error;
+        planningLimitations.push('Registry relationship claim lookup failed; positive observations retained but current claim actions require review');
+    }
     const current=claims.filter(c=>byId.get(c.id)?.lastrevid===c.lastrevid);
     const legacyIds=legacyRelationshipIds(current,world,deps.schema?.communityProperty);
-    const redirects=legacyIds.length&&deps.redirects?await deps.redirects(legacyIds.slice(0,100),world):new Map<string,string>();
+    let redirects:ReadonlyMap<string,string>=new Map();
+    try{
+        if(legacyIds.length&&deps.redirects)redirects=await deps.redirects(legacyIds.slice(0,100),world);
+    }catch(error){
+        if(!fullMode)throw error;
+        planningLimitations.push('Legacy redirect lookup failed; unresolved existing targets require review');
+    }
     const proposals=planRelationships(candidates,current,{schema:deps.schema,registryIds:new Set(world.map(entity=>entity.id)),redirects});
     const sourceEvidence=new Map(successes.map(c=>{
         const general=obj(obj(c.source.siteinfo?.query).general);
@@ -196,20 +216,22 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
     const remaining=options.items?undefined:online.filter(site=>!nextAfter||Number(site.id.slice(1))>Number(nextAfter.slice(1))).length;
     const changed=claims.filter(c=>byId.get(c.id)?.lastrevid!==c.lastrevid).map(c=>c.id);
     return {
-        mode:legacyMode?'legacy-only-read-only':'read-only',
+        mode:legacyMode?'legacy-only-read-only':fullMode?'full-read-only':'read-only',
         recordedLinks:compareRecordedLinks(world, legacyMode ? [] : selected,
             captureRows.filter(row => row.status==='held').map(row => row.id), proposals),
         schema:deps.schema??{dataProperty:'P55'},
-        scope:legacyMode?'legacy hostname-only observations; no modern relationship plan or writes':'positive sampled evidence only; no deletion, negative inference or live write',
-        options:{limit:options.limit,after:options.after,items:options.items,dataLinks:options.dataLinks,communityLinks:options.communityLinks,allowlist:options.allowlist,legacyPages:options.legacyPages},
+        scope:legacyMode?'legacy hostname-only observations; no modern relationship plan or writes':fullMode?'fully paginated within explicit entity/HTTP(S) namespace scope when completed; partial results labeled; no writes or negative inference':'positive sampled evidence only; no deletion, negative inference or live write',
+        options:{limit:options.limit,after:options.after,items:options.items,dataLinks:options.dataLinks,communityLinks:options.communityLinks,allowlist:options.allowlist,legacyPages:options.legacyPages,full:options.full===true},
         registry:{eligible:online.length,held},
         selected,nextAfter,remaining,
         revisit: captureRows.filter(row=>row.status!=='observed').map(row=>row.id),
         completed: captureRows.filter(row=>row.status==='observed').map(row=>row.id),
         sampled: captureRows.filter(row=>row.status==='sampled').map(row=>row.id),
+        incomplete: captureRows.filter(row=>row.status==='incomplete').map(row=>row.id),
         held: captureRows.filter(row=>row.status==='held').map(row=>row.id),
         changedRegistryItems:changed,
-        eligibleAllowlistKeys:proposals.flatMap(p=>Object.values(p.forward).flatMap(direction=>
+        ...(planningLimitations.length&&{planningLimitations}),
+        eligibleAllowlistKeys:fullMode?[]:proposals.flatMap(p=>Object.values(p.forward).flatMap(direction=>
             direction?.action==='add-claim'?[p.source+':'+direction.property+':'+p.target]:[])),
         legacyRedirects:{verified:[...redirects].map(([from,to])=>({from,to})),unresolved:legacyIds.filter(id=>!redirects.has(id))},
         evidence:captureRows,
@@ -313,6 +335,7 @@ export async function runRelationshipCli(args:string[]){
         dependencies={registry:async()=>fixture.registry,claims:async ids=>fixture.claims.filter(c=>ids.includes(c.id)),
             capture:async site=>{const c=fixture.captures[site.id];if(!c)throw Error('capture unavailable');return c;},schema:fixture.schema,
             legacyCapture:async site=>{const c=fixture.legacyCaptures?.[site.id];if(!c)throw Error('capture unavailable');return c;},
+            fullCapture:async site=>{const c=fixture.captures[site.id];if(!c?.fullCoverage)throw Error('full capture unavailable');return c;},
             redirects:async(ids,world)=>parseLegacyRedirects(ids,fixture.redirectResponse,world)};
     }else{
         // No credentials are accessed/used during a dry run. Write mode
@@ -324,13 +347,13 @@ export async function runRelationshipCli(args:string[]){
             headers.set('Cache-Control','no-cache');
             return get(url,{...init,headers,cache:'no-store'});
         };
-        const ask=createRelationshipTransport();
+        const ask=createRelationshipTransport(undefined,undefined,options.full?Date.now()+fullRunBudgetMs:undefined);
         const schema=options.legacyPages===undefined?await verifyRelationshipSchema(freshGet):confirmedSchema;
         const readLinkRegistry = () => readWorld(options.write ? freshGet : get,{includeRecordedLinks:true});
         const registry=options.write?createGuardedLinkRegistry(readLinkRegistry,createRegistryGuard(freshGet)):readLinkRegistry;
         const claims=(ids:string[])=>readRelationshipClaims(ids,freshGet);
         const redirects=(ids:string[],world:World[])=>readLegacyRedirects(ids,world,freshGet);
-        dependencies={schema,registry,claims,redirects,legacyCapture:(source,pages)=>captureLegacyDepth(source,ask,pages),capture:(source,sites)=>captureRelationshipSource(source,sites,ask,{dataLinks:options.dataLinks,communityLinks:options.communityLinks})};
+        dependencies={schema,registry,claims,redirects,legacyCapture:(source,pages)=>captureLegacyDepth(source,ask,pages),fullCapture:(source,sites)=>captureFullRelationshipSource(source,sites,ask,{dataLinks:options.dataLinks,communityLinks:options.communityLinks}),capture:(source,sites)=>captureRelationshipSource(source,sites,ask,{dataLinks:options.dataLinks,communityLinks:options.communityLinks})};
         if(edit)writeDependencies={registry,claims,redirects,edit,pause:()=>new Promise(resolve=>setTimeout(resolve,1000))};
     }
     const report=await runLinkDiscovery(options,dependencies);

@@ -28,6 +28,11 @@ on:
         required: true
         default: true
         type: boolean
+      full:
+        description: "Full read-only scan (all source entity and HTTP(S) pages; may take much longer; no writes)"
+        required: true
+        default: false
+        type: boolean
       legacy_pages:
         description: "Optional legacy-only review (blank = normal; e.g. 5 pages of 500, one exact QID, no writes)"
         required: false
@@ -67,7 +72,7 @@ jobs:
         run: |
           npm run typecheck
           npm run lint
-          node --import tsx --test test/link-audit.test.ts test/relationship-discovery.test.ts test/relationship-writer.test.ts test/legacy-link-review.test.ts test/legacy-link-depth.test.ts test/recorded-links.test.ts test/formatter-role-discovery.test.ts
+          node --import tsx --test test/link-audit.test.ts test/relationship-discovery.test.ts test/relationship-writer.test.ts test/legacy-link-review.test.ts test/legacy-link-depth.test.ts test/recorded-links.test.ts test/formatter-role-discovery.test.ts test/full-link-discovery.test.ts
       - name: Plan links and optionally add verified selected claims
         env:
           LIMIT: ${{ inputs.limit }}
@@ -75,6 +80,7 @@ jobs:
           ITEMS: ${{ inputs.items }}
           DATA_LINKS: ${{ inputs.data_links }}
           COMMUNITY_LINKS: ${{ inputs.community_links }}
+          FULL: ${{ inputs.full }}
           LEGACY_PAGES: ${{ inputs.legacy_pages }}
           WRITE: ${{ inputs.write }}
           ALLOWLIST: ${{ inputs.allowlist }}
@@ -87,6 +93,7 @@ jobs:
           if [[ -n "$ITEMS" ]]; then args+=("--items=$ITEMS"); fi
           if [[ -n "$ALLOWLIST" ]]; then args+=("--allowlist=$ALLOWLIST"); fi
           if [[ -n "$LEGACY_PAGES" ]]; then args+=("--legacy-pages=$LEGACY_PAGES"); fi
+          if [[ "$FULL" == "true" ]]; then args+=(--full); fi
           if [[ "$WRITE" == "true" ]]; then args+=(--write); fi
           node --import tsx src/rewrite/cli/discover-links.ts "${args[@]}" > link-discovery.json
       - name: Summarize results
@@ -104,7 +111,9 @@ jobs:
             'Source selection: ' + (report.selected.join(', ') || 'none'),
             'Next after: ' + (report.nextAfter ?? 'explicit source selection'),
             'Remaining eligible sources: ' + (report.remaining ?? 'explicit source selection'),
-            'Sampled / held; revisit as needed: ' + (report.revisit.join(', ') || 'none'),
+            'Completed source acquisitions: ' + (report.completed.join(', ') || 'none'),
+            'Incomplete / sampled / held; revisit as needed: ' + (report.revisit.join(', ') || 'none'),
+            ...(report.planningLimitations??[]).map(reason=>'- '+reason),
             '',
             ...Object.entries(report.summary).filter(([,v]) => typeof v !== 'object').map(([k,v]) => '- ' + k + ': ' + v),
             '',
@@ -123,6 +132,21 @@ jobs:
             ...(report.mode === 'legacy-only-read-only' ? [] : [
               '### Legacy same-capture comparison (review only)',
               ...Object.entries(report.summary.legacyReview || {}).map(([k,v]) => '- ' + k + ': ' + v),
+            ]),
+            ...report.evidence.filter(s=>s.fullCoverage).flatMap(s=>[
+              '',
+              '### Full acquisition: ' + s.id + ' — ' + s.status,
+              '',
+              '| Phase | Status | API pages | Rows captured |',
+              '|---|---|---:|---:|',
+              ...Object.entries({...s.fullCoverage.entities,...s.fullCoverage.rendered}).map(([name,p]) =>
+                '| ' + name + ' | ' + p.status + ' | ' + p.pages + ' | ' + p.rows + ' |'),
+              '',
+              'Targets: ' + s.fullCoverage.targets.profilesVerified + '/' + s.fullCoverage.targets.matched +
+                ' profiles, ' + s.fullCoverage.targets.entitiesChecked + '/' + s.fullCoverage.targets.entitiesRequested +
+                ' entity IDs checked; ' + (s.fullCoverage.targets.complete?'complete':'incomplete') +
+                (s.fullCoverage.stopped?' (stopped: '+s.fullCoverage.stopped+')':''),
+              '',
             ]),
             ...report.evidence.filter(s=>s.legacyDepth).flatMap(s=>[
               '',
