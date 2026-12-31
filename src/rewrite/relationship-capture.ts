@@ -447,3 +447,98 @@ export async function captureRelationshipSource(
     limitations.push('bounded property/HTTPS rendered sample; no complete claim census');
     return {source:p.site,targets,complete:false,limitations,checked:new Date().toISOString(),manifestReview,formatterBackfill};
 }
+
+export type LegacyScanStatus='complete'|'capped'|'failed'|'throttled'|'not-attempted';
+export interface LegacyScan {
+    status:LegacyScanStatus;
+    pages:number;
+    rows:number;
+    invalidRows:number;
+    hosts:[string,number][];
+    reason?:'page-limit'|'time-limit'|'invalid-response'|'request-failed'|'http-429';
+}
+export interface LegacyDepthCapture {
+    source:string;
+    standalone:LegacyScan;
+    event:LegacyScan;
+}
+const legacyTimeBudgetMs=30*60*1000;
+function emptyLegacyScan():LegacyScan{return {status:'not-attempted',pages:0,rows:0,invalidRows:0,hosts:[]};}
+function legacyFailure(error:unknown):Pick<LegacyScan,'status'|'reason'>{
+    if(error instanceof CaptureError&&/429|throttled/.test(error.message))return {status:'throttled',reason:'http-429'};
+    return {status:'failed',reason:error instanceof CaptureError&&/invalid|continuation|incomplete/.test(error.message)?'invalid-response':'request-failed'};
+}
+function legacyURLs(payload:Obj){
+    const rows=obj(payload.query).exturlusage;
+    if(!Array.isArray(rows)||rows.length>500||rows.some(r=>typeof obj(r).url!=='string'))throw new CaptureError('invalid legacy exturlusage response');
+    return rows.map(r=>String(obj(r).url));
+}
+function collectLegacyHosts(scan:LegacyScan,counts:Map<string,number>,payload:Obj,protocolRelative:boolean){
+    const urls=legacyURLs(payload);
+    scan.rows+=urls.length;
+    for(const raw of urls){
+        try{
+            const host=new URL(protocolRelative&&raw.startsWith('//')?'https:'+raw:raw).hostname;
+            if(!host||host.length>253){scan.invalidRows++;continue;}
+            counts.set(host,(counts.get(host)??0)+1);
+        }catch{scan.invalidRows++;}
+    }
+}
+/**
+ * Explicit legacy-only depth acquisition. Reuses the proven source API and
+ * paced public transport. Never passes these observations into modern
+ * structured candidate selection and never fetches an observed destination.
+ * Each request still has the shared 25-second timeout; the total extra scan
+ * has a 30-minute admission budget, preserving time for artifact upload.
+ */
+export async function captureLegacyDepth(
+    source:RegistrySite,ask:Requester,pages:number,now=Date.now,
+):Promise<LegacyDepthCapture>{
+    if(!Number.isSafeInteger(pages)||pages<1||pages>350)throw Error('Legacy pages must be 1–350');
+    const deadline=now()+legacyTimeBudgetMs;
+    const standalone=emptyLegacyScan(),event=emptyLegacyScan();
+    let p:Profile;
+    try{p=await profile(source,ask);}
+    catch(error){
+        const reason=legacyFailure(error).reason;
+        standalone.reason=reason;event.reason=reason;
+        return {source:source.id,standalone,event};
+    }
+    // Exact old standalone query: protocol and namespace defaults; one page.
+    try{
+        const data=await ask(source,p.api,{action:'query',list:'exturlusage',eulimit:'500'});
+        const counts=new Map<string,number>();
+        collectLegacyHosts(standalone,counts,data,false);
+        standalone.hosts=[...counts];
+        standalone.pages=1;
+        const token=nextToken(data,'eucontinue',new Set());
+        standalone.status=token?'capped':'complete';
+        if(token)standalone.reason='page-limit';
+    }catch(error){Object.assign(standalone,legacyFailure(error));}
+    if(standalone.status==='throttled'){
+        event.reason='http-429';
+        return {source:source.id,standalone,event};
+    }
+    let continuation:Params|undefined={};
+    const seen=new Set<string>();
+    const counts=new Map<string,number>();
+    try{
+        while(continuation&&event.pages<pages){
+            if(now()>=deadline){
+                event.status='capped';event.reason='time-limit';break;
+            }
+            const data=await ask(source,p.api,{action:'query',list:'exturlusage',euprotocol:'https',
+                eunamespace:'120|122',euprop:'url',eulimit:'500',...continuation});
+            const next=nextToken(data,'eucontinue',seen);
+            collectLegacyHosts(event,counts,data,true);
+            event.pages++;
+            continuation=next;
+        }
+        if(event.status==='not-attempted'){
+            event.status=continuation?'capped':'complete';
+            if(continuation)event.reason='page-limit';
+        }
+    }catch(error){Object.assign(event,legacyFailure(error));}
+    event.hosts=[...counts];
+    return {source:source.id,standalone,event};
+}

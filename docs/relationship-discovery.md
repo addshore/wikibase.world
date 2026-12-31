@@ -71,6 +71,51 @@ datatype via read-only Action API before planning. No qualifier type or
 count property is written. Existing statements are never modified, merged,
 split, moved or deleted. Missing sampled evidence is never a deletion signal.
 
+## Legacy coverage comparison (review only)
+
+The old event-driven tidy job and the older `sync:wikis` links action
+queried HTTPS `exturlusage` in hardcoded namespace IDs 120 and 122,
+up to 350 pages of 500 rows. They ignored Wikidata, Wikibase World,
+the old registry and Wikimedia Commons as source or target hosts; Q3
+and Q58 were skipped as sources. The event processor also accepted
+`wiki.formattedExternalIdDomains`, but no producer of that field exists
+in the available source tree or local shallow history. Its domain-based
+pairing did not verify a target route or actual entity use. A separate
+`cmd/tidy/fetch-external-links.js` asked for one unfiltered page of 500
+rows, without those ignored-host exclusions. The old event and standalone
+processors chose the first registered matching hostname; the rewritten
+`sync:wikis` helper could match multiple registry items with the same
+hostname.
+
+The new report contains `observations.legacyReview` for each sampled
+source and corresponding aggregate counts in `summary.legacyReview`.
+It matches **only already-captured rendered rows** against the known
+registry hostnames, reports the old code paths separately, and gives
+reasons when a host-level match lacks modern route evidence or does not
+qualify as a typed positive relationship. Ambiguous hostnames are not
+resolved by arbitrary ordering, and self links, inactive targets, unknown
+target profiles, starter-page holds and disabled categories remain
+review-only. The report includes item IDs and counts, never the raw
+captured URLs. It cannot supply any new candidate or trigger an edit.
+Existing P55/P56 claims are not changed. A hostname match is not
+evidence of a data statement or even a working target wiki.
+
+The comparison intentionally makes no extra HTTP requests. Modern
+capture limits are much smaller than the broad legacy scan, and include
+main-page and actual entity namespaces rather than the entire wiki.
+HTTP-only, other namespace, deeper pagination, and non-rendered old
+links may therefore be outside the sample. Absence is never a deletion
+signal. To replay several saved fixture captures and count unique
+sources using their richest rendered capture, run:
+
+```sh
+node --import tsx cmd/compare-legacy-links.ts capture1.json capture2.json
+```
+
+This command uses the same discovery runner without network, and
+outputs only registry IDs and aggregate review counts. For overlapping
+source captures, an equal-size sample in the later input wins.
+
 ## Optional guarded forward additions
 
 Run a dry scan first and inspect the proposed rows and evidence. To add a
@@ -180,3 +225,55 @@ two distinct source entities referring to the same Wikidata entity Q36.
 Distinct source links count as separate observations even with one shared
 target ID, while a formatted statement and its duplicate rendered URL
 are still one observation. No sample count is written as a total.
+
+### Previously recorded links
+
+The link job keeps the existing P55 (links to Wikibase via statements)
+and P56 (linked from Wikibase) claims from its initial registry response.
+This does not add network requests. In `recordedLinks.pairs`, a P55 on A
+naming B and a P56 on B naming A are **one** recorded A → B pair. Their
+separate occurrence counts remain visible, including one-sided records
+and duplicates. No statement provenance or current link type is inferred
+from those old values. All ranks are included for inventory purposes.
+
+The comparison covers recorded pairs even when a source is outside this
+batch, held, or has no positive evidence. Matching uses exact registry
+IDs, not hostname guesses or inferred redirects. A pair not confirmed in
+a limited scan is **not** a removal candidate. These records never feed
+the writer. Offline fixtures without both claim arrays on every registry
+item report the inventory as unavailable, not zero.
+
+### Optional deeper legacy-only review
+
+To investigate what the legacy hostname scans would have returned for
+one exact registry site, set the dispatch field **legacy_pages** to a
+number from 1 to 350 (for example, 5), with one QID in **items** and
+**write** off. Leave the field blank for normal discovery; its request
+budget is unchanged. This mode is independent of the data/community
+switches and does not run modern property/entity/target verification
+or make any write proposals:
+
+```sh
+npm run --silent discover:links -- --items=Q268 --limit=1 --legacy-pages=5
+```
+
+After verifying the registered source's Action API it requests the old
+standalone query (one unfiltered page of 500 with API-default protocol
+and namespaces) and, separately, up to the requested number of 500-row
+HTTPS pages in old hardcoded namespaces 120 and 122. Continuation uses
+both API tokens and rejects repeating/malformed tokens. The existing
+same-origin, public-address-pinned transport paces requests, retains its
+25-second request timeout, and stops further external requests on 429.
+A 30-minute scan admission budget limits this opt-in diagnostic. The
+report distinguishes complete, capped, failed, throttled and not-attempted
+queries and keeps already observed positive hostname counts on a
+partial scan. A completed HTTPS scan is still not a full claim census.
+
+The public artifact shows only registry QIDs, host-match counts and
+review reasons, not arbitrary hostnames, URLs, or continuation tokens.
+The standby legacy query always stops after the first page, just as the
+old standalone command did; it may be capped even when the paged event
+query completes. No target site requests, edits, inverse additions or
+automatic links follow this diagnostic. For offline replay, supply an
+explicit fixture with `legacyCaptures` keyed by source QID containing
+the separately captured scan metadata and internal hostname counts.

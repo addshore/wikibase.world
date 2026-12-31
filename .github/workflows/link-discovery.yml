@@ -28,6 +28,11 @@ on:
         required: true
         default: true
         type: boolean
+      legacy_pages:
+        description: "Optional legacy-only review (blank = normal; e.g. 5 pages of 500, one exact QID, no writes)"
+        required: false
+        default: ''
+        type: string
       write:
         description: "Write edits (off = dry run): verified allowlisted forward additions only"
         required: true
@@ -62,7 +67,7 @@ jobs:
         run: |
           npm run typecheck
           npm run lint
-          node --import tsx --test test/link-audit.test.ts test/relationship-discovery.test.ts test/relationship-writer.test.ts
+          node --import tsx --test test/link-audit.test.ts test/relationship-discovery.test.ts test/relationship-writer.test.ts test/legacy-link-review.test.ts test/legacy-link-depth.test.ts test/recorded-links.test.ts test/formatter-role-discovery.test.ts
       - name: Plan links and optionally add verified selected claims
         env:
           LIMIT: ${{ inputs.limit }}
@@ -70,6 +75,7 @@ jobs:
           ITEMS: ${{ inputs.items }}
           DATA_LINKS: ${{ inputs.data_links }}
           COMMUNITY_LINKS: ${{ inputs.community_links }}
+          LEGACY_PAGES: ${{ inputs.legacy_pages }}
           WRITE: ${{ inputs.write }}
           ALLOWLIST: ${{ inputs.allowlist }}
           TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
@@ -80,6 +86,7 @@ jobs:
           if [[ -n "$AFTER" ]]; then args+=("--after=$AFTER"); fi
           if [[ -n "$ITEMS" ]]; then args+=("--items=$ITEMS"); fi
           if [[ -n "$ALLOWLIST" ]]; then args+=("--allowlist=$ALLOWLIST"); fi
+          if [[ -n "$LEGACY_PAGES" ]]; then args+=("--legacy-pages=$LEGACY_PAGES"); fi
           if [[ "$WRITE" == "true" ]]; then args+=(--write); fi
           node --import tsx src/rewrite/cli/discover-links.ts "${args[@]}" > link-discovery.json
       - name: Summarize results
@@ -99,11 +106,42 @@ jobs:
             'Remaining eligible sources: ' + (report.remaining ?? 'explicit source selection'),
             'Sampled / held; revisit as needed: ' + (report.revisit.join(', ') || 'none'),
             '',
-            ...Object.entries(report.summary).map(([k,v]) => '- ' + k + ': ' + v),
+            ...Object.entries(report.summary).filter(([,v]) => typeof v !== 'object').map(([k,v]) => '- ' + k + ': ' + v),
+            '',
+            ...(report.recordedLinks?.available ? [
+              '### Previously recorded connections',
+              '',
+              'Across the registry: ' + report.recordedLinks.totalPairs + ' directed pairs (' +
+                report.recordedLinks.recordedAtBothEnds + ' at both ends, ' +
+                report.recordedLinks.forwardOnly + ' forward only, ' + report.recordedLinks.inverseOnly + ' inverse only).',
+              ...(report.mode === 'legacy-only-read-only' ? [] : [
+                'Independent support for ' + report.recordedLinks.confirmedPairs + ' of ' +
+                  report.recordedLinks.selectedPairs + ' recorded pairs in this batch. An unconfirmed pair is not evidence for removal.',
+              ]),
+              '',
+            ] : []),
+            ...(report.mode === 'legacy-only-read-only' ? [] : [
+              '### Legacy same-capture comparison (review only)',
+              ...Object.entries(report.summary.legacyReview || {}).map(([k,v]) => '- ' + k + ': ' + v),
+            ]),
+            ...report.evidence.filter(s=>s.legacyDepth).flatMap(s=>[
+              '',
+              '### Legacy-only acquisition: ' + s.id,
+              '',
+              '| Query | Status | Pages | Rows | Known targets | Legacy matched pairs |',
+              '|---|---|---:|---:|---:|---:|',
+              ...['standalone','event'].map(k => {
+                const scan=s.legacyDepth[k];
+                return '| ' + k + ' | ' + scan.status + (scan.reason ? ' (' + scan.reason + ')' : '') +
+                  ' | ' + scan.pages + ' | ' + scan.rowsScanned + ' | ' + scan.knownTargetPairs + ' | ' + scan.legacyMatchedPairs + ' |';
+              }),
+              '',
+              'Hostname evidence only; no verified relationship proposals or edits. Target IDs and reasons are in the artifact.',
+            ]),
             '',
             'Counts are sample lower bounds for each source direction; the inverse represents the same observation, not additional evidence.',
             '',
-            '| Source → target | P55 data plan | Community plan | P56 legacy inverse | Data rows / entities | Community rows / pages |',
+            '| Source → target | P55 (links to Wikibase via statements) | P79 (links to Wikibase via wiki pages) | P56 (linked from Wikibase) | Data rows / entities | Community rows / pages |',
             '|---|---|---|---|---:|---:|',
             ...report.proposals.map(p => {
               const d = p.supportByType.data || {};
