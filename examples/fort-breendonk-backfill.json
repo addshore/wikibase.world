@@ -1,0 +1,523 @@
+{
+  "note": "Selected public evidence captured 2026-12-31; three actual P50 uses, not complete backlink list. P50 has formatter URL via P3. Two distinct source entities use Q36. Other claims and labels omitted.",
+  "sourceSiteinfo": {
+    "query": {
+      "general": {
+        "server": "https://fortbreendonk.wikibase.cloud",
+        "scriptpath": "/w",
+        "articlepath": "/wiki/$1",
+        "wikibase-conceptbaseuri": "https://fortbreendonk.wikibase.cloud/entity/"
+      },
+      "namespaces": {
+        "-2": {
+          "id": -2,
+          "name": "Media",
+          "canonical": "Media"
+        },
+        "-1": {
+          "id": -1,
+          "name": "Special",
+          "canonical": "Special"
+        },
+        "0": {
+          "id": 0,
+          "name": ""
+        },
+        "1": {
+          "id": 1,
+          "name": "Talk",
+          "canonical": "Talk"
+        },
+        "2": {
+          "id": 2,
+          "name": "User",
+          "canonical": "User"
+        },
+        "3": {
+          "id": 3,
+          "name": "User talk",
+          "canonical": "User talk"
+        },
+        "4": {
+          "id": 4,
+          "name": "Project",
+          "canonical": "Project"
+        },
+        "5": {
+          "id": 5,
+          "name": "Project talk",
+          "canonical": "Project talk"
+        },
+        "6": {
+          "id": 6,
+          "name": "File",
+          "canonical": "File"
+        },
+        "7": {
+          "id": 7,
+          "name": "File talk",
+          "canonical": "File talk"
+        },
+        "8": {
+          "id": 8,
+          "name": "MediaWiki",
+          "canonical": "MediaWiki"
+        },
+        "9": {
+          "id": 9,
+          "name": "MediaWiki talk",
+          "canonical": "MediaWiki talk"
+        },
+        "10": {
+          "id": 10,
+          "name": "Template",
+          "canonical": "Template"
+        },
+        "11": {
+          "id": 11,
+          "name": "Template talk",
+          "canonical": "Template talk"
+        },
+        "12": {
+          "id": 12,
+          "name": "Help",
+          "canonical": "Help"
+        },
+        "13": {
+          "id": 13,
+          "name": "Help talk",
+          "canonical": "Help talk"
+        },
+        "14": {
+          "id": 14,
+          "name": "Category",
+          "canonical": "Category"
+        },
+        "15": {
+          "id": 15,
+          "name": "Category talk",
+          "canonical": "Category talk"
+        },
+        "120": {
+          "id": 120,
+          "name": "Item",
+          "canonical": "Item",
+          "defaultcontentmodel": "wikibase-item"
+        },
+        "121": {
+          "id": 121,
+          "name": "Item talk",
+          "canonical": "Item talk"
+        },
+        "122": {
+          "id": 122,
+          "name": "Property",
+          "canonical": "Property",
+          "defaultcontentmodel": "wikibase-property"
+        },
+        "123": {
+          "id": 123,
+          "name": "Property talk",
+          "canonical": "Property talk"
+        },
+        "640": {
+          "id": 640,
+          "name": "EntitySchema",
+          "canonical": "EntitySchema",
+          "defaultcontentmodel": "EntitySchema"
+        },
+        "641": {
+          "id": 641,
+          "name": "EntitySchema talk",
+          "canonical": "EntitySchema talk",
+          "defaultcontentmodel": "wikitext"
+        },
+        "828": {
+          "id": 828,
+          "name": "Module",
+          "canonical": "Module"
+        },
+        "829": {
+          "id": 829,
+          "name": "Module talk",
+          "canonical": "Module talk"
+        }
+      }
+    }
+  },
+  "targetSiteinfo": {
+    "query": {
+      "general": {
+        "server": "//www.wikidata.org",
+        "scriptpath": "/w",
+        "articlepath": "/wiki/$1",
+        "wikibase-conceptbaseuri": "http://www.wikidata.org/entity/",
+        "mainpage": "Wikidata:Main Page"
+      },
+      "namespaces": {
+        "-2": {
+          "id": -2,
+          "name": "Media",
+          "canonical": "Media"
+        },
+        "-1": {
+          "id": -1,
+          "name": "Special",
+          "canonical": "Special"
+        },
+        "0": {
+          "id": 0,
+          "name": "",
+          "defaultcontentmodel": "wikibase-item"
+        },
+        "1": {
+          "id": 1,
+          "name": "Talk",
+          "canonical": "Talk"
+        },
+        "2": {
+          "id": 2,
+          "name": "User",
+          "canonical": "User"
+        },
+        "3": {
+          "id": 3,
+          "name": "User talk",
+          "canonical": "User talk"
+        },
+        "4": {
+          "id": 4,
+          "name": "Wikidata",
+          "canonical": "Project"
+        },
+        "5": {
+          "id": 5,
+          "name": "Wikidata talk",
+          "canonical": "Project talk"
+        },
+        "6": {
+          "id": 6,
+          "name": "File",
+          "canonical": "File"
+        },
+        "7": {
+          "id": 7,
+          "name": "File talk",
+          "canonical": "File talk"
+        },
+        "8": {
+          "id": 8,
+          "name": "MediaWiki",
+          "canonical": "MediaWiki"
+        },
+        "9": {
+          "id": 9,
+          "name": "MediaWiki talk",
+          "canonical": "MediaWiki talk"
+        },
+        "10": {
+          "id": 10,
+          "name": "Template",
+          "canonical": "Template"
+        },
+        "11": {
+          "id": 11,
+          "name": "Template talk",
+          "canonical": "Template talk"
+        },
+        "12": {
+          "id": 12,
+          "name": "Help",
+          "canonical": "Help"
+        },
+        "13": {
+          "id": 13,
+          "name": "Help talk",
+          "canonical": "Help talk"
+        },
+        "14": {
+          "id": 14,
+          "name": "Category",
+          "canonical": "Category"
+        },
+        "15": {
+          "id": 15,
+          "name": "Category talk",
+          "canonical": "Category talk"
+        },
+        "120": {
+          "id": 120,
+          "name": "Property",
+          "canonical": "Property",
+          "defaultcontentmodel": "wikibase-property"
+        },
+        "121": {
+          "id": 121,
+          "name": "Property talk",
+          "canonical": "Property talk"
+        },
+        "122": {
+          "id": 122,
+          "name": "Query",
+          "canonical": "Query"
+        },
+        "123": {
+          "id": 123,
+          "name": "Query talk",
+          "canonical": "Query talk"
+        },
+        "146": {
+          "id": 146,
+          "name": "Lexeme",
+          "canonical": "Lexeme",
+          "defaultcontentmodel": "wikibase-lexeme"
+        },
+        "147": {
+          "id": 147,
+          "name": "Lexeme talk",
+          "canonical": "Lexeme talk"
+        },
+        "640": {
+          "id": 640,
+          "name": "EntitySchema",
+          "canonical": "EntitySchema",
+          "defaultcontentmodel": "EntitySchema"
+        },
+        "641": {
+          "id": 641,
+          "name": "EntitySchema talk",
+          "canonical": "EntitySchema talk",
+          "defaultcontentmodel": "wikitext"
+        },
+        "710": {
+          "id": 710,
+          "name": "TimedText",
+          "canonical": "TimedText"
+        },
+        "711": {
+          "id": 711,
+          "name": "TimedText talk",
+          "canonical": "TimedText talk"
+        },
+        "828": {
+          "id": 828,
+          "name": "Module",
+          "canonical": "Module"
+        },
+        "829": {
+          "id": 829,
+          "name": "Module talk",
+          "canonical": "Module talk"
+        },
+        "1198": {
+          "id": 1198,
+          "name": "Translations",
+          "canonical": "Translations"
+        },
+        "1199": {
+          "id": 1199,
+          "name": "Translations talk",
+          "canonical": "Translations talk"
+        },
+        "1728": {
+          "id": 1728,
+          "name": "Event",
+          "canonical": "Event"
+        },
+        "1729": {
+          "id": 1729,
+          "name": "Event talk",
+          "canonical": "Event talk"
+        },
+        "2600": {
+          "id": 2600,
+          "name": "Topic",
+          "canonical": "Topic",
+          "defaultcontentmodel": "flow-board"
+        }
+      }
+    }
+  },
+  "propertyDefinitions": {
+    "P3": {
+      "pageid": 11,
+      "ns": 122,
+      "title": "Property:P3",
+      "lastrevid": 27,
+      "modified": "2025-01-07T10:22:18Z",
+      "type": "property",
+      "datatype": "string",
+      "id": "P3",
+      "labels": {
+        "en": {
+          "language": "en",
+          "value": "formatter URL"
+        }
+      },
+      "descriptions": {},
+      "claims": {}
+    },
+    "P50": {
+      "pageid": 4687,
+      "ns": 122,
+      "title": "Property:P50",
+      "lastrevid": 132035,
+      "modified": "2025-02-06T14:03:15Z",
+      "type": "property",
+      "datatype": "external-id",
+      "id": "P50",
+      "labels": {
+        "en": {
+          "language": "en",
+          "value": "Wikidata Qid"
+        }
+      },
+      "descriptions": {},
+      "claims": {
+        "P3": [
+          {
+            "mainsnak": {
+              "snaktype": "value",
+              "property": "P3",
+              "hash": "70bf9d6a3fc35642110410510289907eecbfa108",
+              "datavalue": {
+                "value": "https://www.wikidata.org/wiki/$1",
+                "type": "string"
+              },
+              "datatype": "string"
+            },
+            "type": "statement",
+            "id": "P50$08483025-46c4-cf9f-fade-718ec9231d74",
+            "rank": "normal"
+          }
+        ]
+      }
+    }
+  },
+  "sourceEntities": {
+    "Q12": {
+      "id": "Q12",
+      "type": "item",
+      "ns": 120,
+      "title": "Item:Q12",
+      "pageid": 16,
+      "lastrevid": 132238,
+      "claims": {
+        "P50": [
+          {
+            "mainsnak": {
+              "snaktype": "value",
+              "property": "P50",
+              "hash": "387dc458d6f983bd94c0e6444fa876095c8a835f",
+              "datavalue": {
+                "value": "Q40",
+                "type": "string"
+              },
+              "datatype": "external-id"
+            },
+            "type": "statement",
+            "id": "Q12$0DB1658A-1CBD-4096-B062-D245806110C6",
+            "rank": "normal"
+          }
+        ]
+      }
+    },
+    "Q29": {
+      "id": "Q29",
+      "type": "item",
+      "ns": 120,
+      "title": "Item:Q29",
+      "pageid": 33,
+      "lastrevid": 132257,
+      "claims": {
+        "P50": [
+          {
+            "mainsnak": {
+              "snaktype": "value",
+              "property": "P50",
+              "hash": "65bb64d652bebb11cafa1cfbbd72dee645900412",
+              "datavalue": {
+                "value": "Q36",
+                "type": "string"
+              },
+              "datatype": "external-id"
+            },
+            "type": "statement",
+            "id": "Q29$D25A1349-8227-4C13-BF9F-6BD79C475235",
+            "rank": "normal"
+          }
+        ]
+      }
+    },
+    "Q46": {
+      "id": "Q46",
+      "type": "item",
+      "ns": 120,
+      "title": "Item:Q46",
+      "pageid": 50,
+      "lastrevid": 132274,
+      "claims": {
+        "P50": [
+          {
+            "mainsnak": {
+              "snaktype": "value",
+              "property": "P50",
+              "hash": "65bb64d652bebb11cafa1cfbbd72dee645900412",
+              "datavalue": {
+                "value": "Q36",
+                "type": "string"
+              },
+              "datatype": "external-id"
+            },
+            "type": "statement",
+            "id": "Q46$40F14550-295C-4CF9-9121-F5261E5DE552",
+            "rank": "normal"
+          }
+        ]
+      }
+    }
+  },
+  "targetEntities": {
+    "Q36": {
+      "id": "Q36",
+      "type": "item",
+      "ns": 0,
+      "title": "Q36",
+      "pageid": 150,
+      "lastrevid": 2592298004
+    },
+    "Q40": {
+      "id": "Q40",
+      "type": "item",
+      "ns": 0,
+      "title": "Q40",
+      "pageid": 154,
+      "lastrevid": 2590671710
+    }
+  },
+  "backlinks": [
+    {
+      "pageid": 16,
+      "ns": 120,
+      "title": "Item:Q12"
+    },
+    {
+      "pageid": 33,
+      "ns": 120,
+      "title": "Item:Q29"
+    },
+    {
+      "pageid": 50,
+      "ns": 120,
+      "title": "Item:Q46"
+    }
+  ],
+  "rendered": [
+    {
+      "pageid": 1,
+      "ns": 0,
+      "title": "Main Page",
+      "url": "https://www.wikidata.org/wiki/User:Purkii"
+    }
+  ]
+}

@@ -284,3 +284,105 @@ test('write opt-in requires exact selected-category allowlist, cannot write fixt
         ['--write','--allowlist=Q1:P55:Q2,Q1:P55:Q3,Q1:P55:Q4,Q1:P55:Q5,Q1:P55:Q6,Q1:P55:Q7'],
     ])assert.throws(()=>parseOptions(args));
 });
+
+test('Fort Breendonk actual non-rendered P50 uses are recovered by a bounded property backlink sample',async()=>{
+    const {readFileSync}=await import('node:fs');
+    const fixture=JSON.parse(readFileSync(new URL('../examples/fort-breendonk-backfill.json',import.meta.url),'utf8'));
+    const fb=world('Q1470','https://fortbreendonk.wikibase.cloud');
+    const wd=world('Q1','https://www.wikidata.org');
+    fb.claims.P55=[relation('Q1')];
+    wd.claims.P56=[relation('Q1470','P56')];
+    const sites=registrySites([fb,wd]).online;
+
+    for(const withRenderedDuplicate of [false,true]){
+        const calls:URL[]=[];
+        const sourceEntities=structuredClone(fixture.sourceEntities);
+        const backlinks=structuredClone(fixture.backlinks);
+        const rendered=structuredClone(fixture.rendered);
+        if(withRenderedDuplicate){
+            // Synthetic negative control: a backlink with only a deprecated
+            // claim is not proof of a current data link. The same valid
+            // Q12 link may also appear in the rendered index.
+            const falseEntity=structuredClone(sourceEntities.Q12);
+            Object.assign(falseEntity,{id:'Q999',pageid:999,title:'Item:Q999'});
+            falseEntity.claims.P50[0].rank='deprecated';
+            sourceEntities.Q999=falseEntity;
+            backlinks.push({pageid:999,ns:120,title:'Item:Q999'});
+            rendered.push({pageid:sourceEntities.Q12.pageid,ns:120,title:'Item:Q12',url:'https://www.wikidata.org/wiki/Q40'});
+        }
+        const get:typeof fetch=async(input,init)=>{
+            const url=new URL(String(input)),params=url.searchParams;calls.push(url);
+            assert.equal(init?.redirect,'error');
+            assert.ok([fb.claims.P1[0].mainsnak.datavalue?.value,'https://www.wikidata.org'].includes(url.origin));
+            if(url.pathname.endsWith('/manifest'))return new Response('',{status:404});
+            assert.equal(url.pathname,'/w/api.php');
+            const isSource=url.hostname==='fortbreendonk.wikibase.cloud';
+            if(params.get('meta')==='siteinfo')return Response.json(isSource?fixture.sourceSiteinfo:fixture.targetSiteinfo);
+            if(params.get('list')==='allpages'){
+                assert.equal(isSource,true);
+                return Response.json({query:{allpages:Object.values(fixture.propertyDefinitions).map((p:unknown)=>{const e=p as {title:string;ns:number};return {title:e.title,ns:e.ns};})}});
+            }
+            if(params.get('list')==='exturlusage')return Response.json({query:{exturlusage:rendered}});
+            if(params.get('list')==='backlinks'){
+                assert.equal(isSource,true);
+                assert.equal(params.get('bltitle'),'Property:P50');
+                assert.ok(params.get('blnamespace')?.split('|').includes('120'));
+                assert.equal(params.get('blfilterredir'),'nonredirects');
+                assert.equal(params.get('bllimit'),'50');
+                assert.equal(params.get('blcontinue'),null);
+                return Response.json({query:{backlinks},continue:{blcontinue:'120|570',continue:'-||'}});
+            }
+            if(params.get('action')==='wbgetentities'){
+                const ids=params.get('ids')!.split('|');
+                const entities=isSource?{...fixture.propertyDefinitions,...sourceEntities}:fixture.targetEntities;
+                if(!isSource)assert.equal(params.get('props'),'info');
+                assert.ok(ids.every(id=>entities[id]),ids.join(','));
+                return Response.json({entities:Object.fromEntries(ids.map(id=>[id,entities[id]]))});
+            }
+            throw Error('Unexpected API call');
+        };
+        const ask=createRelationshipTransport(get,async()=>{});
+        const capture=await captureRelationshipSource(sites.find(s=>s.id==='Q1470')!,sites,ask);
+        const result=capture.formatterBackfill!;
+        assert.equal(result.candidateProperties,1);
+        assert.equal(result.inspectedProperties,1);
+        assert.equal(result.checkedAdditionalEntities,3);
+        assert.equal(result.additionalSourceEntities,withRenderedDuplicate?2:3);
+        assert.equal(result.properties[0].qualifyingEntities,3);
+        assert.equal(result.properties[0].partial,true);
+        const report=await runLinkDiscovery({...opts,items:['Q1470']},{
+            registry:async()=>[fb,wd],claims:async()=>[fb,wd],schema:{dataProperty:'P55',communityProperty:'P79'},
+            capture:async()=>capture,
+        });
+        assert.equal(report.summary.both,1);
+        assert.equal(report.summary.existingData,1);
+        assert.equal(report.summary.proposedData,0);
+        assert.equal(report.summary.proposedCommunity,1);
+        assert.equal(report.summary.legacyP55Review,0);
+        const pair=report.proposals[0];
+        assert.equal(pair.forward.data?.action,'existing-claim');
+        assert.equal(pair.supportByType.data.distinctLinkRows,3);
+        assert.equal(pair.supportByType.data.distinctSourceEntities,3);
+        assert.equal(pair.supportByType.community.distinctSourcePages,1);
+        assert.equal(pair.evidence.filter(e=>e.type==='data'&&e.targetEntity==='Q36').length,2);
+        assert.ok(pair.evidence.some(e=>e.sourceEntity==='Q12'&&e.targetEntity==='Q40'));
+        assert.equal(calls.filter(u=>u.searchParams.get('list')==='backlinks').length,1);
+        assert.equal(calls.filter(u=>u.hostname==='fortbreendonk.wikibase.cloud'&&u.searchParams.get('ids')?.split('|').includes('Q12')).length,1);
+        assert.ok(calls.every(u=>u.pathname==='/w/api.php'||u.pathname==='/w/rest.php/wikibase-manifest/v0/manifest'));
+    }
+});
+
+test('formatter route sampling supports typed and string identifiers and does not guess arbitrary target pages',async()=>{
+    const {formatterBackfillCandidates}=await import('../src/rewrite/link-audit.js');
+    const wd:LinkSite={id:'Q2',baseUrl:'https://b.example',siteinfo:siteinfo('https://b.example')};
+    const other:LinkSite={id:'Q3',baseUrl:'https://c.example',siteinfo:siteinfo('https://c.example')};
+    const formatter=(value:string)=>({rank:'normal',mainsnak:{property:'P3',snaktype:'value',datatype:'string',datavalue:{type:'string',value}}});
+    const s:LinkSite={...source,entities:{
+        P3:entity('P3',{},'string'),
+        P4:entity('P4',{P3:[formatter('https://b.example/entity/$1')]},'wikibase-item'),
+        P5:entity('P5',{P3:[formatter('https://b.example/entity/Q$1')]},'string'),
+        P6:entity('P6',{P3:[formatter('https://b.example/anything/$1')]},'external-id'),
+        P7:entity('P7',{P3:[formatter('https://b.example/entity/$1'),formatter('https://c.example/entity/$1')]},'wikibase-item'),
+    },formatterRoles:[{property:'P3',evidence:'actual formatter declaration'}]};
+    assert.deepEqual(formatterBackfillCandidates(s,[wd,other]),[{property:'P4',targets:['Q2']},{property:'P5',targets:['Q2']}]);
+});

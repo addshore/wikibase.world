@@ -161,7 +161,7 @@ function declarations(p: Profile) {
     const map=new Map<string,Declaration>();
     const roles=[...roleList(p,'formatter').map(r=>({...r,kind:'template' as const})),...roleList(p,'target').map(r=>({...r,kind:'target' as const}))];
     for(const [id,e] of Object.entries(p.site.entities??{})) {
-        if(e.type!=='property'||e.id!==id||!/^P[1-9]\d*$/.test(id))continue;
+        if(e.type!=='property'||e.id!==id||!/^P[1-9]\d*$/.test(id)||Object.hasOwn(e,'missing')||e.redirects)continue;
         const d:Declaration={property:id,templates:[],targets:[],invalid:false,malformedTemplates:0,uses:0};
         for(const role of roles) for(const st of arr(obj(e.claims)[role.property])) {
             const statement=obj(st), s=obj(statement.mainsnak), v=obj(s.datavalue), value=str(v.value);
@@ -182,6 +182,56 @@ function expandFormatter(template:string, value:string): string|undefined {
         !(sample.pathname.includes(marker)||sample.search.includes(marker)))return undefined;
     try { return url(template.replace('$1',encodeURIComponent(value)))?.href; } catch { return undefined; }
 }
+/** Fixed formatter hosts are a priority hint for the bounded siteinfo
+ * budget, never an authorization to probe a site outside the registry. */
+export function formatterDefinitionHosts(source:LinkSite){
+    const hosts=new Set<string>();
+    for(const declaration of declarations(profile(source)).values()){
+        if(declaration.invalid)continue;
+        for(const template of declaration.templates){
+            const expanded=expandFormatter(template.value,'Q123');
+            if(expanded)hosts.add(new URL(expanded).hostname);
+        }
+    }
+    return hosts;
+}
+
+/**
+ * Plan bounded source-property usage discovery from the same formatter
+ * declarations and target route checks used by the link audit.
+ * Synthetic values establish only that a template can form an entity
+ * route on a verified registered installation. They are never evidence of
+ * real usage or entity existence, and no URL is fetched here.
+ */
+export function formatterBackfillCandidates(source:LinkSite, targets:LinkSite[]) {
+    const sourceProfile=profile(source);
+    const profiles=[sourceProfile,...targets.map(profile)];
+    const result:{property:string;targets:string[]}[]=[];
+    for(const [property,declaration] of declarations(sourceProfile)){
+        const datatype=source.entities?.[property]?.datatype;
+        if(declaration.invalid||!declaration.templates.length||
+            !['external-id','string','wikibase-item','wikibase-property','wikibase-lexeme'].includes(String(datatype)))continue;
+        const probes=datatype==='wikibase-item'?['Q123']:
+            datatype==='wikibase-property'?['P123']:
+            datatype==='wikibase-lexeme'?['L123']:['Q123','P123','L123','123'];
+        const possibleSites=new Set<string>();
+        for(const probe of probes){
+            const alternatives=declaration.templates.flatMap(template=>{
+                const expanded=expandFormatter(template.value,probe);
+                return expanded?[{url:expanded,target:resolveTarget(profiles,expanded)}]:[];
+            });
+            const entityRoutes=alternatives.filter(a=>a.target.kind==='entity-iri'||a.target.kind==='entity-page');
+            const allSites=new Set(alternatives.map(a=>a.target.site??a.url));
+            const allEntities=new Set(entityRoutes.map(a=>a.target.site+'|'+a.target.entity));
+            if(allSites.size!==1||allEntities.size!==1)continue;
+            const target=entityRoutes[0]?.target.site;
+            if(target&&target!==source.id)possibleSites.add(target);
+        }
+        if(possibleSites.size===1)result.push({property,targets:[...possibleSites]});
+    }
+    return result.sort((a,b)=>Number(a.property.slice(1))-Number(b.property.slice(1)));
+}
+
 function literalUrls(value:string):string[] {return [...new Set(value.match(/https?:\/\/[^\s<>"']+/giu)??[])];}
 function entityValue(s:Obj):string|undefined{
     const v=obj(obj(s.datavalue).value),id=str(v.id),kind=id&&idKind(id);

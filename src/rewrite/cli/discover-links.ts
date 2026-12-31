@@ -76,7 +76,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
     const {online,held}=registrySites(world);
     const byId=new Map(online.map(site=>[site.id,site]));
     const selected=options.items??online.filter(s=>!options.after||Number(s.id.slice(1))>Number(options.after.slice(1))).slice(0,options.limit).map(s=>s.id);
-    const captureRows:{id:string;status:string;limitations:string[];checked?:string;observations?:unknown;selection?:unknown;manifestReview?:CaptureResult['manifestReview']}[]=[];
+    const captureRows:{id:string;status:string;limitations:string[];checked?:string;observations?:unknown;selection?:unknown;manifestReview?:CaptureResult['manifestReview'];formatterBackfill?:CaptureResult['formatterBackfill']}[]=[];
     const successes:CaptureResult[]=[];
     for(const id of selected){
         const source=byId.get(id);
@@ -93,7 +93,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
                 throw Error('captured target identity mismatch');
             }
             successes.push(captured);
-            captureRows.push({id,status:captured.complete?'observed':'sampled',limitations:captured.limitations,checked:captured.checked,manifestReview:captured.manifestReview});
+            captureRows.push({id,status:captured.complete?'observed':'sampled',limitations:captured.limitations,checked:captured.checked,manifestReview:captured.manifestReview,formatterBackfill:captured.formatterBackfill});
         }catch(error){
             // Captured external data and request errors are not printed as
             // raw arbitrary exception objects. The safe collector reports phase.

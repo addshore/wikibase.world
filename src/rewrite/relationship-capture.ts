@@ -1,5 +1,5 @@
 import { publicSnapshotFetch, validateSnapshotUrl } from '../snapshot-network.js';
-import { auditWikiLinks, type LinkSite, type PageSource, type RenderedLink } from './link-audit.js';
+import { auditWikiLinks, formatterBackfillCandidates, formatterDefinitionHosts, type LinkSite, type PageSource, type RenderedLink } from './link-audit.js';
 import { arr, obj, type RegistrySite } from './relationship-plan.js';
 import { discover } from './link-property-discovery.mjs';
 import { manifestQuality } from './link-manifest-quality.mjs';
@@ -10,6 +10,8 @@ const batchSize = 50;
 const pageBudget = 5;
 const targetSiteBudget = 12;
 const targetEntityBudget = 50;
+const backfillPropertyBudget = 5;
+const backfillEntityBudget = 50;
 const pause = (ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 type Obj = Record<string,unknown>;
 type Params = Record<string,string>;
@@ -20,6 +22,8 @@ export interface CaptureResult {
     limitations: string[];
     checked: string;
     manifestReview?: {status:string;issues:{property:string;target:string;severity:string;reasons:string[]}[]};
+    formatterBackfill?: FormatterBackfillResult;
+
 }
 interface Profile {
     site: LinkSite;
@@ -129,11 +133,11 @@ async function listProperties(source:RegistrySite,p:Profile,ask:Requester){
     return {ids:[...ids],complete:!continuation};
 }
 
-async function getEntities(site:RegistrySite,p:Profile,ids:string[],ask:Requester){
+async function getEntities(site:RegistrySite,p:Profile,ids:string[],ask:Requester,includeClaims=true){
     for(let i=0;i<ids.length;i+=batchSize){
         const batch=[...new Set(ids.slice(i,i+batchSize))];
         if(!batch.length)continue;
-        const data=await ask(site,p.api,{action:'wbgetentities',ids:batch.join('|'),props:'info|claims|datatype|labels|aliases',languages:'en',redirects:'no'});
+        const data=await ask(site,p.api,{action:'wbgetentities',ids:batch.join('|'),props:includeClaims?'info|claims|datatype|labels|aliases':'info',languages:'en',redirects:'no'});
         const entities=obj(data.entities);
         for(const id of batch){
             const e=obj(entities[id]);
@@ -142,8 +146,8 @@ async function getEntities(site:RegistrySite,p:Profile,ids:string[],ask:Requeste
             const kind=id.startsWith('P')?'property':id.startsWith('Q')?'item':'lexeme';
             const expected=Object.values(p.namespaces).find(n=>n.defaultcontentmodel==='wikibase-'+kind);
             if(e.type!==kind||!expected||e.ns!==expected.id||typeof e.title!=='string'||
-                idForTitle(e.title,expected)!==id||(!Array.isArray(e.claims)&&typeof e.claims!=='object')||
-                (Array.isArray(e.claims)&&e.claims.length))throw new CaptureError('entity type/content namespace mismatch');
+                idForTitle(e.title,expected)!==id||(includeClaims&&((!Array.isArray(e.claims)&&(!e.claims||typeof e.claims!=='object'))||
+                (Array.isArray(e.claims)&&e.claims.length))))throw new CaptureError('entity type/content namespace mismatch');
             p.site.entities![id]=e;
         }
     }
@@ -256,6 +260,105 @@ async function detectFormatterRoles(source:RegistrySite,p:Profile,ask:Requester,
     }
 }
 
+interface FormatterBackfillResult {
+    candidateProperties:number;
+    inspectedProperties:number;
+    attemptedAdditionalEntities:number;
+    checkedAdditionalEntities:number;
+    additionalSourceEntities:number;
+    properties:{property:string;targets:string[];backlinkRows:number;qualifyingEntities:number;partial:boolean;reason?:string}[];
+}
+
+/** A backlink may reflect a label, qualifier, reference or page-text
+ * mention. Require an actual non-deprecated mainsnak of the declared local
+ * datatype; do not treat backlink existence as data evidence. */
+function actualFormatterClaims(entity:Obj,property:string,datatype:string){
+    return arr(obj(entity.claims)[property]).filter(raw=>{
+        const claim=obj(raw),snak=obj(claim.mainsnak),value=obj(snak.datavalue);
+        if(!['normal','preferred'].includes(String(claim.rank))||snak.property!==property||
+            snak.snaktype!=='value'||snak.datatype!==datatype)return false;
+        if(datatype==='string'||datatype==='external-id')return value.type==='string'&&typeof value.value==='string'&&value.value.length>0;
+        const expected=datatype==='wikibase-item'?'Q':datatype==='wikibase-property'?'P':datatype==='wikibase-lexeme'?'L':undefined;
+        const entityValue=obj(value.value);
+        return expected!==undefined&&value.type==='wikibase-entityid'&&typeof entityValue.id==='string'&&
+            idPattern.test(entityValue.id)&&entityValue.id.startsWith(expected)&&
+            entityValue['entity-type']===datatype.slice('wikibase-'.length)&&entityValue['numeric-id']===Number(entityValue.id.slice(1));
+    });
+}
+
+async function backfillFormatterUses(source:RegistrySite,p:Profile,targets:Profile[],ask:Requester,limitations:string[]):Promise<FormatterBackfillResult>{
+    const candidates=formatterBackfillCandidates(p.site,targets.map(t=>t.site));
+    const result:FormatterBackfillResult={candidateProperties:candidates.length,inspectedProperties:0,attemptedAdditionalEntities:0,checkedAdditionalEntities:0,additionalSourceEntities:0,properties:[]};
+    if(candidates.length>backfillPropertyBudget)limitations.push('formatter usage property budget reached');
+    const namespaceIds=Object.values(p.namespaces).filter(n=>
+        ['wikibase-item','wikibase-property','wikibase-lexeme'].includes(String(n.defaultcontentmodel))).map(n=>String(n.id));
+    const checked=new Map<string,Obj>();
+    const attemptedIds=new Set<string>();
+    const added=new Set<string>();
+    for(const candidate of candidates.slice(0,backfillPropertyBudget)){
+        const definition=p.site.entities?.[candidate.property];
+        const row={...candidate,backlinkRows:0,qualifyingEntities:0,partial:false,reason:undefined as string|undefined};
+        result.properties.push(row);
+        if(!definition||typeof definition.title!=='string'||typeof definition.datatype!=='string')continue;
+        if(attemptedIds.size>=backfillEntityBudget){
+            row.partial=true;row.reason='source entity budget reached';
+            continue;
+        }
+        result.inspectedProperties++;
+        try{
+            // A single bounded page per selected formatter property, using
+            // the local property's verified title and entity namespaces.
+            const response=await ask(source,p.api,{action:'query',list:'backlinks',bltitle:definition.title,
+                blnamespace:namespaceIds.join('|'),blfilterredir:'nonredirects',bllimit:String(batchSize)});
+            const backlinks=obj(response.query).backlinks;
+            if(!Array.isArray(backlinks))throw new CaptureError('incomplete formatter backlink enumeration');
+            if(backlinks.length>batchSize)row.partial=true;
+            row.backlinkRows=Math.min(backlinks.length,batchSize);
+            if(nextToken(response,'blcontinue',new Set()))row.partial=true;
+            const observations=new Map<string,{pageid:number;ns:number;title:string}>();
+            for(const raw of backlinks.slice(0,batchSize)){
+                const page=obj(raw),ns=p.namespaces[String(page.ns)];
+                const kind=String(ns?.defaultcontentmodel),prefix=kind==='wikibase-item'?'Q':kind==='wikibase-property'?'P':kind==='wikibase-lexeme'?'L':undefined;
+                const id=prefix&&typeof page.title==='string'?idForTitle(page.title,ns):undefined;
+                if(!id||!id.startsWith(prefix!)||!namespaceIds.includes(String(page.ns))||
+                    !Number.isSafeInteger(page.pageid)||Number(page.pageid)<1||observations.has(id))throw new CaptureError('invalid formatter backlink result');
+                observations.set(id,{pageid:Number(page.pageid),ns:Number(page.ns),title:String(page.title)});
+            }
+            const missing=[...observations.keys()].filter(id=>!p.site.entities?.[id]&&!attemptedIds.has(id));
+            const requested=missing.slice(0,Math.max(0,backfillEntityBudget-attemptedIds.size));
+            if(requested.length<missing.length)row.partial=true;
+            // Keep backlink-only records isolated until actual property-use
+            // evidence is confirmed. Never promote mere backlink metadata.
+            const isolated:Profile={...p,site:{...p.site,entities:{}}};
+            for(const id of requested)attemptedIds.add(id);
+            await getEntities(source,isolated,requested,ask);
+            for(const id of requested)checked.set(id,isolated.site.entities![id]);
+            for(const [id,observation] of observations){
+                const entity=checked.get(id)??p.site.entities?.[id];
+                if(!entity||Object.hasOwn(entity,'missing')||entity.redirects||entity.pageid!==observation.pageid||
+                    entity.ns!==observation.ns||entity.title!==observation.title||(!Number.isSafeInteger(entity.lastrevid)||Number(entity.lastrevid)<1))continue;
+                const claims=actualFormatterClaims(entity,candidate.property,definition.datatype);
+                if(!claims.length)continue;
+                row.qualifyingEntities++;
+                if(!p.site.entities?.[id]||added.has(id)){
+                    // Only sampled qualifying property claims are retained
+                    // on new entities. Other captures (including rendered
+                    // entities) remain intact and deduplicate by page/URL.
+                    p.site.entities![id]={...entity,claims:{...obj(p.site.entities?.[id]?.claims),[candidate.property]:claims}};
+                    added.add(id);
+                }
+            }
+        }catch(error){
+            row.partial=true;row.reason=safeReason(error);
+        }
+    }
+    result.attemptedAdditionalEntities=attemptedIds.size;
+    result.checkedAdditionalEntities=checked.size;
+    result.additionalSourceEntities=added.size;
+    if(result.properties.some(row=>row.partial)||candidates.length>backfillPropertyBudget)limitations.push('bounded formatter backlink usage sample incomplete');
+    return result;
+}
+
 function referencedHosts(source:LinkSite){
     const hosts=new Set<string>();
     const data=JSON.stringify({entities:source.entities,rendered:source.rendered});
@@ -302,17 +405,38 @@ export async function captureRelationshipSource(
     if(modes.communityLinks)await capturePageSources(source,p,ask,limitations);
 
     const hosts=referencedHosts(p.site);
-    const matching=registry.filter(s=>s.id!==source.id&&hosts.has(new URL(s.baseUrl).hostname));
+    const formatterHosts=modes.dataLinks?formatterDefinitionHosts(p.site):new Set<string>();
+    const matching=registry.filter(s=>s.id!==source.id&&hosts.has(new URL(s.baseUrl).hostname))
+        .sort((a,b)=>Number(formatterHosts.has(new URL(b.baseUrl).hostname))-Number(formatterHosts.has(new URL(a.baseUrl).hostname)));
     if(matching.length>targetSiteBudget)limitations.push('candidate target site budget reached');
-    const targets:LinkSite[]=[];
+    const targetProfiles:Profile[]=[];
     for(const target of matching.slice(0,targetSiteBudget)){
         try{
-            const targetProfile=await profile(target,ask);
+            targetProfiles.push(await profile(target,ask));
+        }catch(error){
+            limitations.push('target '+target.id+' not verified: '+safeReason(error));
+        }
+    }
+    // Siteinfo is already validated: discover formatter target routes
+    // without visiting the formatter URLs, then sample actual local uses.
+    const formatterBackfill=modes.dataLinks?await backfillFormatterUses(source,p,targetProfiles,ask,limitations):undefined;
+
+    const targets:LinkSite[]=[];
+    for(const targetProfile of targetProfiles){
+        const target=matching.find(site=>site.id===targetProfile.site.id)!;
+        try{
             const preliminary=auditWikiLinks({sites:[p.site,{...targetProfile.site,scan:false}]});
-            const targetIds=[...new Set(preliminary.links.flatMap(row=>row.target.site===target.id&&
+            // Prioritize actual structured use over mere navigation links
+            // when the verified target entity budget is reached.
+            const priority=(row:typeof preliminary.links[number])=>row.structuralEvidence!=='current-mainsnak'?0:
+                row.evidence.some(e=>e.slot==='main'&&e.method==='formatter-derived')?2:1;
+            const ordered=[...preliminary.links].sort((a,b)=>priority(b)-priority(a));
+            const desired=ordered.filter(row=>(modes.dataLinks&&row.structuralEvidence==='current-mainsnak'&&row.sourceEvidence==='entity-api-and-namespace')||
+                (modes.communityLinks&&row.sourceEvidence==='non-entity-namespace'));
+            const targetIds=[...new Set(desired.flatMap(row=>row.target.site===target.id&&
                 row.target.entity&&idPattern.test(row.target.entity)?[row.target.entity]:[]))];
             if(targetIds.length>targetEntityBudget)limitations.push('target entity budget reached ('+target.id+')');
-            await getEntities(target,targetProfile,targetIds.slice(0,targetEntityBudget),ask);
+            await getEntities(target,targetProfile,targetIds.slice(0,targetEntityBudget),ask,false);
             targets.push({...targetProfile.site,scan:false});
         }catch(error){
             limitations.push('target '+target.id+' not verified: '+safeReason(error));
@@ -321,5 +445,5 @@ export async function captureRelationshipSource(
     // Always sampled: rendered links cannot expose every hidden claim or
     // every non-rendering formatter, even when an exturlusage cursor ends.
     limitations.push('bounded property/HTTPS rendered sample; no complete claim census');
-    return {source:p.site,targets,complete:false,limitations,checked:new Date().toISOString(),manifestReview};
+    return {source:p.site,targets,complete:false,limitations,checked:new Date().toISOString(),manifestReview,formatterBackfill};
 }

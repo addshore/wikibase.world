@@ -28,12 +28,16 @@ optional and uses the fixed same-installation REST path. It reads the
 properties and HTTPS exturlusage in bounded pages, then reads actual
 source entities mentioned by entity-page links and referenced property
 definitions. A site with a large set of properties/entities or URL links
-is sampled, not exhausted. Non-rendered claims may be missed.
+is sampled, not exhausted. Non-rendered claims may be missed, but the
+bounded formatter-use scan described below recovers positive evidence
+from properties whose values are not in the rendered link index.
 
 For target verification, it considers only unambiguous online registered
 hosts appearing in captured URL strings/templates, reads siteinfo and the
-specific target entities from the same guarded API, and requires known
-target entity existence for data links. There are caps of five pages of 50
+specific target entity identities from the same guarded API, and requires
+known target entity existence for data links. Target-only entity lookups
+request info, not all target claims; actual formatter targets are prioritized
+within the bounded target budget. There are caps of five pages of 50
 properties/rendered links each, 50 additional source entity/definition
 lookups, 12 candidate target sites and 50 target entities per target.
 Sources are processed sequentially with pacing; a 429 pauses further
@@ -139,3 +143,36 @@ is present. Other destinations on the same page and occurrences on different
 pages survive; copied paragraphs on other pages can still be confirmed by
 wikitext. No main-page title is guessed if the API omitted it. The ordinary
 offline audit CLI retains its original stricter copied-paragraph behavior.
+
+### Non-rendered formatter property uses
+
+Some external IDs (and item/property-valued properties with formatters)
+do not appear in the rendered URL index. After verifying target
+installations, the classifier tests the property's accepted formatter
+declaration against their advertised entity routes with synthetic example
+IDs. These probes only establish route shape, not data-link evidence, and
+do not visit the formatted URL. Accepted formatter templates prioritize
+registered target siteinfo within the existing target budget.
+
+For at most five eligible local properties, the acquisition path requests
+one bounded backlink page (up to 50 rows) to the exact captured property
+title in actual Wikibase entity namespaces. Up to 50 additional unique
+source entities may be requested in total, including failed attempts.
+A backlink alone is **not** evidence: newly captured source entities
+contribute only typed, non-deprecated main snaks of the sampled property
+at the verified source page identity/revision. Existing captured source
+entities are not re-fetched or double-counted. The actual formatted
+entity ID must still resolve through the guarded target API. The report
+shows attempted/checked source entities, qualifying entities per property
+and partial flags separately from verified link counts. If an index is
+truncated or unreliable, absence of a backlink proves nothing.
+
+For example the Fort Breendonk Wikibase uses external-ID P50 with local
+formatter P3 to link to Wikidata. Its ordinary homepage link to Wikidata
+says nothing about those data statements; the independent formatter use
+scan can recover both directions of evidence for that source→target pair.
+The regression fixture contains three publicly observed values, including
+two distinct source entities referring to the same Wikidata entity Q36.
+Distinct source links count as separate observations even with one shared
+target ID, while a formatted statement and its duplicate rendered URL
+are still one observation. No sample count is written as a total.
