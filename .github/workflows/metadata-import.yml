@@ -74,7 +74,7 @@ jobs:
             'mediawikiCode', 'maxlagSeconds', 'networkCode', 'selected', 'checked', 'linked', 'held', 'unprocessed'];
           const detail = failed ? fields.filter(k => failed[k] !== undefined).map(k => '- ' + k + ': `' + failed[k] + '`').join('\n') : '';
           const diagnostic = failed ? '\n\n### Write halted (no subsequent writes)\n' + detail +
-            '\n\nInspect the affected item history and current P53 before rerunning. No automatic write retry is added.\n' : '';
+            '\n\nInspect the affected item history and current P53 before rerunning. Only explicitly verified HTTP 429 recovery is retried.\n' : '';
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Wikibase Metadata import\n' + text + diagnostic +
             '\n\nFirst 25 verified pairs (full results in the artifact):\n\n`' + writePairs + '`\n\n' +
             'Unmatched sites and ambiguous links are report-only; no creation or deletion.\n');

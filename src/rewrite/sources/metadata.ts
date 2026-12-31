@@ -1,3 +1,4 @@
+import { Metadata429Backoff } from '../metadata-429-backoff.js';
 const graphql = 'https://wikibase-metadata.wmcloud.org/graphql';
 const ua = 'WikibaseWorld-Addbot-Metadata/1.0 (https://github.com/addshore/wikibase.world)';
 const fields = 'id wikibaseType urls{baseUrl actionApi}';
@@ -26,14 +27,16 @@ function retryDelay(response: Response, attempt: number, phase: string) {
     return Math.max(backoff[attempt], delay || 0);
 }
 
-function reader(get: typeof fetch, sleep: Sleep) {
+function reader(get: typeof fetch, sleep: Sleep, writeDeadline?: number) {
     let started = false;
     return async (query: string, phase: string) => {
         const url = new URL(graphql);
         url.searchParams.set('query', query);
         if (started) await sleep(2_000);
         started = true;
-        for (let attempt = 0; ; attempt++) {
+        const throttled = new Metadata429Backoff();
+        let otherAttempts = 0;
+        for (;;) {
             let response: Response;
             try {
                 response = await get(url, { headers: { 'User-Agent': ua }, signal: AbortSignal.timeout(30_000), redirect: 'error' });
@@ -59,8 +62,16 @@ function reader(get: typeof fetch, sleep: Sleep) {
                 await response.body?.cancel();
                 if (![429, 502, 503, 504].includes(response.status)) throw new MetadataReadError(phase + ': ' + reason);
             }
-            if (attempt >= backoff.length) throw new MetadataReadError(phase + ': ' + reason + ' after ' + (attempt + 1) + ' attempts');
-            await sleep(retryDelay(response, attempt, phase));
+            if (writeDeadline !== undefined && response.status === 429) {
+                const header = response.headers.get('Retry-After');
+                const retryAfter = header === null ? 0 : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+                const delay = throttled.next(Math.max(0, retryAfter || 0));
+                if (delay === undefined || Date.now() + delay >= writeDeadline) throw new MetadataReadError(phase + ': HTTP 429 retry budget exhausted');
+                await sleep(delay);
+                continue;
+            }
+            if (otherAttempts >= backoff.length) throw new MetadataReadError(phase + ': ' + reason + ' after ' + (otherAttempts + 1) + ' attempts');
+            await sleep(retryDelay(response, otherAttempts++, phase));
         }
     };
 }
@@ -72,8 +83,8 @@ function valid(row: Metadata) {
 
 /** Read the directory once, then resolve known IDs omitted from that filtered view.
  * Unresolved includes invalid IDs and explicit nulls, not failed requests or proof of deletion. */
-export async function loadMetadata(ids: string[], get: typeof fetch = fetch, sleep: Sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
-    const query = reader(get, sleep);
+export async function loadMetadata(ids: string[], get: typeof fetch = fetch, sleep: Sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), writeDeadline?: number) {
+    const query = reader(get, sleep, writeDeadline);
     const listing = (await query('query Q{wikibaseList(pageNumber:1,pageSize:-1,wikibaseFilter:{ignoreReuse:true}){meta{totalCount}data{' + fields + '}}}', 'Metadata list')).wikibaseList;
     const listed: Metadata[] = listing?.data;
     if (!Array.isArray(listed) || !listed.length || listed.length !== listing.meta?.totalCount ||
@@ -85,8 +96,8 @@ export async function loadMetadata(ids: string[], get: typeof fetch = fetch, sle
     return { listed, extra, unresolved };
 }
 
-export async function resolveMetadataIds(ids: string[], get: typeof fetch = fetch, sleep: Sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
-    const result = await resolveIds([...new Set(ids)], reader(get, sleep));
+export async function resolveMetadataIds(ids: string[], get: typeof fetch = fetch, sleep: Sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), writeDeadline?: number) {
+    const result = await resolveIds([...new Set(ids)], reader(get, sleep, writeDeadline));
     if (result.unresolved.length) throw new MetadataReadError('Metadata recheck: unresolved direct IDs');
     return result.extra;
 }
