@@ -1,6 +1,6 @@
 import { planMetadataImport, knownIds, type Inputs } from './metadata-import.js';
 import { MetadataReadError } from './sources/metadata.js';
-import { sameMainPageUrl, MetadataSiteRateLimit } from './metadata-verify.js';
+import { sameMainPageUrl, validCloudMainPage, MetadataSiteRateLimit } from './metadata-verify.js';
 import type { World } from './sources/metadata-registry.js';
 
 export type Pair = { item: string; id: string };
@@ -158,11 +158,16 @@ export async function runMetadataImport(options: ImportOptions, deps: Dependenci
         }
         consecutiveUnavailable = 0;
         const w = byItem.get(row.item!)!;
-        if (!page || !sameMainPageUrl(page, w.claims.P49[0].mainsnak.datavalue?.value)) {
+        const recorded = w.claims.P49[0].mainsnak.datavalue?.value;
+        if (!validCloudMainPage(page, row.url!) || !validCloudMainPage(recorded, row.url!)) {
             held++;
-            deps.emit({ ...row, action: 'review-verification-failed', reason: 'advertised-main-page-mismatch',
-                recordedMainPage: safeMainPage(w.claims.P49[0].mainsnak.datavalue?.value), observedMainPage: safeMainPage(page) });
+            deps.emit({ ...row, action: 'review-verification-failed', reason: 'invalid-main-page-identity',
+                recordedMainPage: safeMainPage(recorded), observedMainPage: safeMainPage(page) });
         } else {
+            if (!sameMainPageUrl(page, recorded)) {
+                deps.emit({ ...row, action: 'stale-main-page', reason: 'same-origin-advertised-title-changed',
+                    recordedMainPage: recorded, observedMainPage: page });
+            }
             deps.emit({ ...row, action: 'verified-link', verifiedMainPage: page });
             if (options.write) {
                 const pair = { item: row.item!, id: row.id };

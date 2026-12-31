@@ -1,6 +1,24 @@
 import { verifyCloudCandidate } from './cloud-import.js';
 import { publicSnapshotFetch } from '../snapshot-network.js';
 
+/** A main-page assertion is usable only on the exact canonical Cloud
+ * origin and under /wiki/. Titles may differ but paths must not be unsafe,
+ * empty, ambiguous or normalized through dot segments. */
+export function validCloudMainPage(page: unknown, root: string): page is string {
+    if (typeof page !== 'string') return false;
+    try {
+        const origin = new URL(root).origin;
+        const prefix = origin + '/wiki/';
+        if (!page.startsWith(prefix) || /[\s\\?#]/u.test(page) || /%(?:2f|5c)/i.test(page)) return false;
+        const url = new URL(page);
+        if (url.protocol !== 'https:' || url.origin !== origin || url.search || url.hash || url.username || url.password ||
+            !url.pathname.startsWith('/wiki/')) return false;
+        const title = decodeURIComponent(page.slice(prefix.length));
+        return !!title.trim() && !/[\u0000-\u001f\u007f\\]/u.test(title) &&
+            title.split('/').every(part => part !== '' && part !== '.' && part !== '..');
+    } catch { return false; }
+}
+
 /** MediaWiki may quote title punctuation differently in articlepath and base.
  * Compare decoded path text on the exact same origin, without collapsing
  * encoded separators, fragments, query strings or credentials. */
@@ -51,7 +69,8 @@ export async function verifyMetadataCandidate(site: string, get: typeof fetch = 
         if (typeof general.mainpage !== 'string' || !general.mainpage.trim() || typeof general.articlepath !== 'string' ||
             !general.articlepath.includes('$1')) throw Error('Missing or inconsistent advertised main page');
         const advertised = new URL(general.articlepath.replace('$1', encodeURIComponent(general.mainpage.replace(/ /g, '_'))), root);
-        if (advertised.origin !== root.origin || !sameMainPageUrl(advertised.href, advertised.href) || (general.base !== undefined && !sameMainPageUrl(advertised.href, general.base))) throw Error('Missing or inconsistent advertised main page');
+        if (!validCloudMainPage(advertised.href, root.origin) || (general.base !== undefined &&
+            (!validCloudMainPage(general.base, root.origin) || !sameMainPageUrl(advertised.href, general.base)))) throw Error('Missing or inconsistent advertised main page');
         return response;
     });
     return typeof checked.claims?.P49 === 'string' ? checked.claims.P49 : undefined;

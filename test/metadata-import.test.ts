@@ -216,7 +216,7 @@ test('hold stale revision, ID collision, no-value or verification failure withou
         (f: ReturnType<typeof fixture>) => f.second.world[0].lastrevid++,
         (f: ReturnType<typeof fixture>) => f.second.world.push({ id: 'Q8', lastrevid: 1, claims: { P53: [claim('external-id', '13')] } }),
         (f: ReturnType<typeof fixture>) => f.second.world[0].claims.P53 = [{ rank: 'normal', mainsnak: { snaktype: 'novalue', datatype: 'external-id' } }],
-        (f: ReturnType<typeof fixture>) => { f.deps.verify = async () => root + '/wiki/Missing'; },
+        (f: ReturnType<typeof fixture>) => { f.deps.verify = async () => 'https://foreign.wikibase.cloud/wiki/Missing'; },
         (f: ReturnType<typeof fixture>) => { f.deps.current = async () => false; },
     ]) {
         const f = fixture();
@@ -276,7 +276,7 @@ test('automatic full plan verifies each candidate once and holds individual fail
     f.deps.metadata = async () => { reads++; return prior(); };
     f.deps.verify = async site => {
         verifies++;
-        if (site.includes('candidate-6.')) return site + '/wiki/Wrong';
+        if (site.includes('candidate-6.')) return site + '/not-wiki/Wrong';
         return new URL('/wiki/Main_Page', site).href;
     };
     await runMetadataImport(parseImportArgs(['--limit=all', '--write']), f.deps);
@@ -433,4 +433,52 @@ test('rate limit honours long Retry-After by stopping incomplete, rather than pr
     }), /Metadata import incomplete/);
     assert.equal(probes, 1);
     assert.ok(f.emitted.some(r=>r.action==='run-incomplete'));
+});
+
+test('same-origin main-page title changes are informational and P53 is still linked', async () => {
+    const f = fixture();
+    f.deps.verify = async () => root + '/wiki/Bonvenon_!';
+    await runMetadataImport(parseImportArgs(['--limit=all', '--write']), f.deps);
+    const drift = f.emitted.find(r => r.action === 'stale-main-page');
+    assert.equal(drift?.recordedMainPage, root + '/wiki/Main_Page');
+    assert.equal(drift?.observedMainPage, root + '/wiki/Bonvenon_!');
+    assert.equal(f.emitted.filter(r => r.action === 'verified-link').length, 1);
+    assert.deepEqual(f.writes, [{ pair: { item: 'Q5', id: '13' }, revision: 123 }]);
+    assert.equal(f.first.world[0].claims.P49[0].mainsnak.datavalue?.value, root + '/wiki/Main_Page');
+});
+
+test('encoded equivalent titles do not produce a drift report', async () => {
+    const f = fixture();
+    f.first.world[0].claims.P49 = [claim('url', root + '/wiki/Project:Home')];
+    f.second.world[0].claims.P49 = [claim('url', root + '/wiki/Project:Home')];
+    f.deps.verify = async () => root + '/wiki/Project%3AHome';
+    await runMetadataImport(parseImportArgs(['--limit=all']), f.deps);
+    assert.equal(f.emitted.filter(r => r.action === 'stale-main-page').length, 0);
+    assert.equal(f.emitted.filter(r => r.action === 'verified-link').length, 1);
+});
+
+test('malformed, unsafe, missing, ambiguous and different-path main-page claims stay held', async () => {
+    for (const bad of [
+        root + '/wiki/', root + '/other/Main_Page', root + '/wiki/Main_Page?x=1', root + '/wiki/Main_Page#section',
+        root + '/wiki/Main_Page?', root + '/wiki/%', root + '/wiki/A%2FB', root + '/wiki/A%5CB', root + '/wiki/%2e%2e/Main_Page',
+        root + '/wiki/../wiki/Home', root + '/wiki//Home', root + '/wiki/ ', root + '/wiki/%00',
+        'https://foreign.wikibase.cloud/wiki/Home', root.replace('https:', 'http:') + '/wiki/Home',
+    ]) {
+        const f = fixture();
+        f.first.world[0].claims.P49 = [claim('url', bad)];
+        f.second.world[0].claims.P49 = [claim('url', bad)];
+        assert.equal(audit(f.first).results[0].outcome, 'review-link', bad);
+        await runMetadataImport(parseImportArgs(['--limit=all','--write']), f.deps);
+        assert.deepEqual(f.writes, []);
+        // Also reject an invalid advertised URL when the recorded P49 is valid.
+        const g = fixture();
+        g.deps.verify = async () => bad;
+        await runMetadataImport(parseImportArgs(['--limit=all','--write']), g.deps);
+        assert.deepEqual(g.writes, []);
+    }
+    for (const bad of [[], [claim('url', root + '/wiki/Main_Page'), claim('url', root + '/wiki/Other')]]) {
+        const f = fixture();
+        f.first.world[0].claims.P49 = bad;
+        assert.equal(audit(f.first).results[0].outcome, 'review-link');
+    }
 });

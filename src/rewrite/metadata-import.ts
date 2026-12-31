@@ -1,3 +1,4 @@
+import { validCloudMainPage } from './metadata-verify.js';
 import { registryRow } from './cloud-import.js';
 import { type Metadata } from './sources/metadata.js';
 import { numeric, type World } from './sources/metadata-registry.js';
@@ -68,7 +69,7 @@ function eligible(w: World, m: Metadata, root: string) {
         singleNormal(w, 'P1', 'url') && singleNormal(w, 'P54', 'external-id') &&
         singleNormal(w, 'P3', 'wikibase-item') && singleNormal(w, 'P2', 'wikibase-item') &&
         cleanRoot(row.sites[0]) === root && m.wikibaseType === 'CLOUD' && m.urls.actionApi === root + '/w/api.php' &&
-        singleNormal(w, 'P49', 'url') && values(w, 'P49')[0].startsWith(root + '/wiki/');
+        singleNormal(w, 'P49', 'url') && validCloudMainPage(values(w, 'P49')[0], root);
 }
 
 export function planMetadataImport({ world, cloud, metadata: { listed, extra } }: Inputs) {
