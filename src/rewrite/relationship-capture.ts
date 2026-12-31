@@ -34,6 +34,10 @@ interface Profile {
 
 class CaptureError extends Error {}
 export function createRelationshipTransport(get: typeof fetch = publicSnapshotFetch, sleep = pause, deadlineMs?:number) {
+    // Cache only a successful siteinfo response within this run. Source
+    // and destination roles validate their requirements independently;
+    // in particular we never share mutable source entities between scans.
+    const siteinfo=new Map<string,Obj>();
     let lastRequest = 0;
     let throttled = false;
     return async (site:RegistrySite,endpoint:URL,params?:Params):Promise<Obj>=>{
@@ -47,6 +51,8 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
         if(throttled)throw new CaptureError('throttled: further external site requests paused');
         if(deadlineMs!==undefined&&Date.now()>=deadlineMs)throw new CaptureError('full scan deadline reached');
         if(params)url.search=new URLSearchParams({...params,format:'json',formatversion:'2'}).toString();
+        const cacheKey=params?.action==='query'&&params.meta==='siteinfo'?site.id+'|'+url.href:undefined;
+        if(cacheKey&&siteinfo.has(cacheKey))return siteinfo.get(cacheKey)!;
         const delay=Math.max(0,1250-(Date.now()-lastRequest));
         if(delay)await sleep(delay);
         lastRequest=Date.now();
@@ -61,6 +67,7 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
         if(response.url&&new URL(response.url).origin!==root.origin)throw new CaptureError('unexpected response origin');
         const payload=obj(await response.json());
         if(payload.error||payload.warnings)throw new CaptureError('API error or warning');
+        if(cacheKey)siteinfo.set(cacheKey,payload);
         return payload;
     };
 }
@@ -70,7 +77,17 @@ function safeReason(error:unknown) {
     return error instanceof CaptureError?error.message:'API request or response validation failed';
 }
 
-async function profile(site:RegistrySite,ask:Requester):Promise<Profile>{
+// MediaInfo repositories (notably Commons) expose a local Wikibase
+// concept base and file pages, but no Item/Property namespaces. Verify
+// their own advertised routes as destinations only, never as Q/P sources.
+function mediaRepository(general:Obj,namespaces:Record<string,Obj>,root:URL) {
+    const file=namespaces['6'];
+    return general['wikibase-conceptbaseuri']===root.origin+'/entity/'&&
+        obj(obj(general['wikibase-propertytypes']).commonsMedia).valuetype==='string'&&
+        file?.id===6&&(file.canonical==='File'||file.name==='File');
+}
+
+async function profile(site:RegistrySite,ask:Requester,role:'source'|'destination'='source'):Promise<Profile>{
     const root=new URL(site.baseUrl);
     const paths=['/w/api.php','/api.php'];
     let last:unknown;
@@ -80,11 +97,14 @@ async function profile(site:RegistrySite,ask:Requester):Promise<Profile>{
             const data=await ask(site,api,{action:'query',meta:'siteinfo',siprop:'general|namespaces'});
             const query=obj(data.query),general=obj(query.general);
             const namespaces=Object.fromEntries(Object.entries(obj(query.namespaces)).map(([key,val])=>[key,obj(val)]));
+            const counts=['wikibase-item','wikibase-property'].map(model=>
+                Object.values(namespaces).filter(n=>n.defaultcontentmodel===model).length);
+            const pagesOnly=role==='destination'&&counts.every(count=>count===0)&&mediaRepository(general,namespaces,root);
             if(typeof general.server!=='string'||!/^(https?:)?\/\//i.test(general.server)||
                 new URL(general.server,root).origin!==root.origin||
                 typeof general.scriptpath!=='string'||general.scriptpath.replace(/\/$/,'')+'/api.php'!==path||
                 typeof general.articlepath!=='string'||
-                ['wikibase-item','wikibase-property'].some(model=>Object.values(namespaces).filter(n=>n.defaultcontentmodel===model).length!==1)){
+                (!pagesOnly&&counts.some(count=>count!==1))){
                 throw new CaptureError('siteinfo identity or namespace mismatch');
             }
             return {site:{id:site.id,baseUrl:site.baseUrl,siteinfo:data,entities:{}},api,namespaces};
@@ -676,44 +696,18 @@ export async function captureFullRelationshipSource(
     const matching=registry.filter(s=>s.id!==source.id&&hosts.has(new URL(s.baseUrl).hostname))
         .sort((a,b)=>Number(formatterHosts.has(new URL(b.baseUrl).hostname))-Number(formatterHosts.has(new URL(a.baseUrl).hostname)));
     coverage.targets.matched=matching.length;
-    const profiles:Profile[]=[];
+    // The relationship is between installations, not a claim that a
+    // destination entity exists. Never send observed IDs to a target.
     const targets:LinkSite[]=[];
-    let targetIncomplete=false;
     for(const target of matching){
-        if(coverage.stopped){targetIncomplete=true;break;}
+        if(coverage.stopped)break;
         try{
-            const targetProfile=await profile(target,ask);
+            const destination=await profile(target,ask,'destination');
+            targets.push({...destination.site,scan:false});
             coverage.targets.profilesVerified++;
-            profiles.push(targetProfile);
-        }catch(error){targetIncomplete=true;failed('target '+target.id,error);}
+        }catch(error){failed('target '+target.id,error);}
     }
-    // One all-target pass, not one complete source traversal per target.
-    // This also preserves detection of conflicting formatter destinations.
-    const preliminary=auditWikiLinks({sites:[p.site,...profiles.map(t=>({...t.site,scan:false}))]});
-    const idsByTarget=new Map<string,Set<string>>();
-    for(const row of preliminary.links){
-        const alternatives=row.evidence.flatMap(e=>e.alternatives?.map(a=>a.target)??[]);
-        for(const target of [row.target,...alternatives]){
-            if(!target.site||!target.entity||!idPattern.test(target.entity))continue;
-            const ids=idsByTarget.get(target.site)??new Set<string>();
-            ids.add(target.entity);idsByTarget.set(target.site,ids);
-        }
-    }
-    for(const targetProfile of profiles){
-        const target=matching.find(s=>s.id===targetProfile.site.id)!;
-        const targetIds=[...(idsByTarget.get(target.id)??[])];
-        coverage.targets.entitiesRequested+=targetIds.length;
-        try{
-            if(coverage.stopped&&targetIds.length){targetIncomplete=true;continue;}
-            await getEntities(target,targetProfile,targetIds,ask,false);
-        }catch(error){targetIncomplete=true;failed('target '+target.id,error);}
-        finally{
-            coverage.targets.entitiesChecked+=Object.keys(targetProfile.site.entities!).length;
-            targets.push({...targetProfile.site,scan:false});
-        }
-    }
-    coverage.targets.complete=!targetIncomplete&&coverage.targets.profilesVerified===matching.length&&
-        coverage.targets.entitiesChecked===coverage.targets.entitiesRequested;
+    coverage.targets.complete=coverage.targets.profilesVerified===matching.length;
     const complete=!coverage.stopped&&Object.values(coverage.entities).every(x=>x.status!=='incomplete')&&
         Object.values(coverage.rendered).every(x=>x.status==='complete')&&coverage.starterSources!=='incomplete'&&coverage.targets.complete;
     // "Complete" refers to this explicit acquisition scope, not all RDF

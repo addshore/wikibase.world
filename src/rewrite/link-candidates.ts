@@ -27,6 +27,7 @@ interface Support {
     sourceRevision?: number;
     url: string;
     targetEntity?: string;
+    targetRoute: Row['target']['kind'];
     methods: string[];
     statements: { statement?: string; property?: string; path?: string }[];
 }
@@ -52,27 +53,31 @@ function checkedExclusions(raw: unknown, sites: Set<string>): LinkExclusion[] {
             ...(typeof r.target==='string' && { target: r.target }), reason: r.reason } as LinkExclusion;
     });
 }
-function dataEvidence(row: Row) {
-    if (row.sourceEvidence !== 'entity-api-and-namespace' || row.target.existence !== 'captured' ||
-        !['entity-iri','entity-page'].includes(row.target.kind)) return [];
+function dataEvidence(row: Row,siteRoutes:boolean) {
+    if(row.sourceEvidence!=='entity-api-and-namespace'||row.targetEvidence!=='specific-route')return [];
+    const entity=['entity-iri','entity-page'].includes(row.target.kind);
+    // A URL in a statement is still a statement link when it points to
+    // an article, file or category. Never promote an arbitrary host or root.
+    if(!entity&&!(siteRoutes&&row.target.kind==='page'))return [];
+    if(!siteRoutes&&row.target.existence!=='captured')return [];
     return row.evidence.filter(e => e.slot === 'main' && ['normal','preferred'].includes(e.rank ?? '') &&
         ['url-statement','formatter-derived','target-declaration-derived'].includes(e.method));
 }
 function communityEvidence(row: Row) {
     // Community is a relationship between wiki sites, not proof that the
     // linked entity exists. The target wiki route must be established, not
-    // a guess from a hostname or entity-shaped URL; explicit missing or
-    // unresolved redirect targets are not eligible.
+    // a guess from a hostname or entity-shaped URL. Entity audits can
+    // additionally exclude missing or unresolved redirect targets.
     if (row.sourceEvidence !== 'non-entity-namespace' || row.targetEvidence !== 'specific-route' ||
         !['entity-iri','entity-page','page','site-root'].includes(row.target.kind)) return [];
     return row.evidence.filter(e => e.method === 'ordinary-page-link');
 }
-function reviewReason(row: Row) {
+function reviewReason(row: Row,siteRoutes:boolean) {
     if (row.direction === 'same-site') return 'same-site-not-relationship';
     if (!row.target.site) return 'unresolved-or-outside-registry-target';
     if (row.targetEvidence !== 'specific-route') return 'unconfirmed-or-missing-target-route';
     if (row.sourceEvidence === 'unattributed-or-ambiguous-source') return 'ambiguous-source';
-    if (row.sourceEvidence === 'entity-api-and-namespace' && row.target.existence !== 'captured') return 'data-target-entity-not-verified';
+    if (!siteRoutes && row.sourceEvidence === 'entity-api-and-namespace' && row.target.existence !== 'captured') return 'data-target-entity-not-verified';
     return 'no-eligible-mainsnak-or-ordinary-page-evidence';
 }
 /** Produce separate, non-equivalence directional relationship proposals.
@@ -90,7 +95,7 @@ export function selectLinkCandidates(audit: Audit, options: LinkSelectionOptions
     const reviewOnlyReasons: Record<string,number> = {};
     const nonPromotedEvidence: Record<string,number> = {};
     for (const [rowIndex,row] of audit.links.entries()) {
-        const data = row.target.site && row.direction !== 'same-site' ? dataEvidence(row) : [];
+        const data = row.target.site && row.direction !== 'same-site' ? dataEvidence(row,audit.siteRoutes) : [];
         const rawCommunity = row.target.site && row.direction !== 'same-site' ? communityEvidence(row) : [];
         const filterReason=filtered.reasons.get(rowIndex);
         if(rawCommunity.length&&row.target.site){
@@ -100,7 +105,7 @@ export function selectLinkCandidates(audit: Audit, options: LinkSelectionOptions
         }
         const community=filterReason?[]:rawCommunity;
         if (!data.length && !community.length) {
-            const reason = filterReason??reviewReason(row);
+            const reason = filterReason??reviewReason(row,audit.siteRoutes);
             reviewOnlyReasons[reason] = (reviewOnlyReasons[reason] ?? 0) + 1;
         }
         const promoted = new Set([...data,...community]);
@@ -114,7 +119,7 @@ export function selectLinkCandidates(audit: Audit, options: LinkSelectionOptions
             let group = groups.get(key);
             if (!group) { group = { type,source:row.sourceSite,target:row.target.site,support:[] }; groups.set(key,group); }
             group.support.push({ rowIndex,sourceTitle:row.source.title,sourceEntity:row.source.entity,sourcePageId:row.source.pageid,sourceNamespace:row.source.ns,sourceRevision:row.source.revision,url:row.url,
-                targetEntity:row.target.entity,methods:[...new Set(evidence.map(e=>e.method))],
+                targetEntity:row.target.entity,targetRoute:row.target.kind,methods:[...new Set(evidence.map(e=>e.method))],
                 statements:evidence.filter(e=>e.statement).map(e=>({statement:e.statement,property:e.property,path:e.path})) });
         }
     }

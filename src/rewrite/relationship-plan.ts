@@ -174,7 +174,7 @@ export function planRelationships(candidates:Candidate[], registry:RegistryEntit
             }];
         }));
         const observation={observedSource:source,observedTarget:target,
-            supportScope:'sample lower bounds, not total',supportByType};
+            supportScope:'observed links within the captured scope, not site-wide totals',supportByType};
         const inspect=(item:string,property:string|undefined,other:string)=>
             inspectDirection(byId.get(item),property,other,options.registryIds,options.redirects);
         const forwardData=types.includes('data')?inspect(source,schema.dataProperty,target):undefined;
@@ -195,7 +195,7 @@ export function planRelationships(candidates:Candidate[], registry:RegistryEntit
             inspect(source,'P55',target):undefined;
         const legacyAmbiguous=legacyP55&&['existing-claim','existing-via-redirect','review'].includes(legacyP55.action)?
             {...legacyP55,action:'review-legacy-p55',
-                reason:'Existing legacy P55 may not distinguish data from community; no data evidence selected or observed in this sample'}:undefined;
+                reason:'Existing legacy P55 may not distinguish data from community; no data evidence selected or observed in this capture'}:undefined;
         return {
             source,target,types,evidence,...observation,
             targetRevision:byId.get(target)?.lastrevid,

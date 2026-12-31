@@ -16,7 +16,7 @@ export interface LinkSite {
 }
 export interface LinkAuditInput { sites: LinkSite[] }
 interface Namespace { id: number; name: string; canonical?: string; model?: string; kind?: string }
-interface Profile { site: LinkSite; base: URL; concept?: URL; article?: string; api?: URL; namespaces: Map<number, Namespace>; valid: boolean }
+interface Profile { siteRoutes?:boolean; site: LinkSite; base: URL; concept?: URL; article?: string; api?: URL; namespaces: Map<number, Namespace>; valid: boolean }
 function url(value: unknown): URL | undefined {
     const s = str(value);
     if (!s || !/^https?:\/\//i.test(s) || /[\s\\\u0000-\u001f\u007f]/u.test(s)) return undefined;
@@ -81,10 +81,11 @@ function exactSchemeTwin(raw:string,u:URL,canonical:URL){
         u.hostname===canonical.hostname&&u.protocol!==canonical.protocol&&
         u.host===canonical.host&&boundary(new URL(canonical.pathname,u.origin),u);
 }
-function withScheme(target:Target,canonical:URL,twin:boolean):Target{
+function withScheme(target:Target,canonical:URL,twin:boolean,siteRoutes=false):Target{
     return {...target,canonicalScheme:scheme(canonical),...(twin&&{
-        schemeVariant:target.existence==='captured'?'verified':'unverified',
-        evidence:'same exact siteinfo entity route on alternate HTTP(S) scheme; API entity evidence required',
+        schemeVariant:siteRoutes||target.existence==='captured'?'verified':'unverified',
+        evidence:siteRoutes?'exact advertised entity route on alternate scheme; page existence not required':
+            'same exact siteinfo entity route on alternate HTTP(S) scheme; API entity evidence required',
     })};
 }
 function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
@@ -92,7 +93,7 @@ function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
     if(p.concept&&((boundary(p.concept,u)&&u.origin===p.concept.origin)||conceptTwin)&&!u.search&&!u.hash&&u.href===u.origin+u.pathname){
         const id=u.pathname.slice(p.concept.pathname.length);
         const k=idKind(id);
-        if(k&&hasModel(p,k))return withScheme(targetEntity(p,'entity-iri',id),p.concept,conceptTwin);
+        if(k&&hasModel(p,k))return withScheme(targetEntity(p,'entity-iri',id),p.concept,conceptTwin,p.siteRoutes);
     }
     const articleTwin=!!p.valid&&!!p.api&&exactSchemeTwin(raw,u,p.base);
     if (!boundary(p.base,u)&&!articleTwin) {
@@ -116,11 +117,18 @@ function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
             const matching = [...p.namespaces.values()].filter(n => colon < 0 ? n.id === 0 :
                 [n.name,n.canonical].some(name => name && name.toLowerCase() === prefixName.toLowerCase()));
             const expected = idKind(id);
-            if (!u.search && !u.hash && u.href===u.origin+u.pathname && matching.length === 1 && expected && matching[0].kind === expected) return withScheme(targetEntity(p,'entity-page',id),p.base,articleTwin);
+            if (!u.search && !u.hash && u.href===u.origin+u.pathname && matching.length === 1 && expected && matching[0].kind === expected) return withScheme(targetEntity(p,'entity-page',id),p.base,articleTwin,p.siteRoutes);
             // Nonentity pages on a different scheme are not API-verified
             // entity routes, and their scheme equivalence is not assumed.
             if(articleTwin)return {kind:'site-path-candidate',site:p.site.id,evidence:'alternate scheme on registered site; ordinary page route not verified'};
             if ((expected||/^L[1-9]\d*-[FS][1-9]\d*$/.test(id)) && (matching.some(n=>n.kind) || /^(item|property|lexeme|entityschema)$/i.test(prefixName))) return {kind:'entity-shaped-candidate',site:p.site.id,entity:id,entityKind:expected,evidence:'entity-shaped title not confirmed by target namespace or canonical route'};
+            // Don't let malformed entity routes or an expanded full URL
+            // masquerade as a regular article in site-level discovery.
+            if(p.siteRoutes&&(!title.trim()||/[\\\u0000-\u001f\u007f]/.test(title)||
+                /https?:\/\//i.test(title)||title.startsWith('/')||matching.some(n=>n.kind)||
+                /^(?:item|property|lexeme|entityschema)$/i.test(prefixName))){
+                return {kind:'site-path-candidate',site:p.site.id,evidence:'not a clean ordinary page title'};
+            }
             return {kind:'page',site:p.site.id,evidence:'advertised article path; no confirmed entity title'};
         }
     }
@@ -161,9 +169,9 @@ function cleanEntityRoute(raw:string){
     const u=url(raw);
     return u&&raw===u.href&&u.href===u.origin+u.pathname?u:undefined;
 }
-function verifiedRouteKey(row:LinkRow){
+function verifiedRouteKey(row:LinkRow,siteRoutes:boolean){
     const u=cleanEntityRoute(row.url);
-    if(!u||!row.rawUrls.includes(row.url)||row.target.existence!=='captured'||!row.target.site||!row.target.entity||
+    if(!u||!row.rawUrls.includes(row.url)||(!siteRoutes&&row.target.existence!=='captured')||!row.target.site||!row.target.entity||
         !row.target.canonicalScheme||!['entity-iri','entity-page'].includes(row.target.kind))return undefined;
     return JSON.stringify([row.sourceSite,row.source.ns,row.source.title,row.source.pageid??null,
         row.target.site,row.target.entity,row.target.kind,u.host,u.pathname]);
@@ -172,11 +180,11 @@ function verifiedRouteKey(row:LinkRow){
  * verified entity route once for a single source page. No alias or
  * path normalization is part of this grouping.
  */
-function groupSchemeTwins(input:LinkRow[]){
+function groupSchemeTwins(input:LinkRow[],siteRoutes:boolean){
     const grouped:LinkRow[]=[],byKey=new Map<string,LinkRow>();
     let deduplicatedRows=0;
     for(const row of input){
-        const key=verifiedRouteKey(row),previous=key?byKey.get(key):undefined;
+        const key=verifiedRouteKey(row,siteRoutes),previous=key?byKey.get(key):undefined;
         if(!previous){
             const copy={...row,rawUrls:[...row.rawUrls],evidence:[...row.evidence]};
             grouped.push(copy);if(key)byKey.set(key,copy);
@@ -192,7 +200,7 @@ function groupSchemeTwins(input:LinkRow[]){
     }
     return {grouped,deduplicatedRows};
 }
-function schemeObservations(rows:LinkRow[],profiles:Profile[],deduplicatedRows:number){
+function schemeObservations(rows:LinkRow[],profiles:Profile[],deduplicatedRows:number,siteRoutes:boolean){
     const issues:{
         source:string;target:string;sourceEntity?:string;sourcePageId?:number;sourceNamespace:number;sourceRevision?:number;
         targetEntity:string;canonicalScheme:LinkScheme;observedSchemes:LinkScheme[];
@@ -215,7 +223,7 @@ function schemeObservations(rows:LinkRow[],profiles:Profile[],deduplicatedRows:n
         const canonical=row.target.canonicalScheme;
         const alternate=[...observed].some(s=>s!==canonical);
         if(!alternate){if(canonical==='http'&&observed.has('http'))advertisedHttpRows++;continue;}
-        const verified=row.target.existence==='captured';
+        const verified=siteRoutes||row.target.existence==='captured';
         const duplicate=observed.size>1&&verified;
         if(duplicate)duplicateGroups++;
         if(verified)verifiedAlternateGroups++;else unverifiedAlternateRows++;
@@ -347,9 +355,20 @@ function entityValue(s:Obj):string|undefined{
     const v=obj(obj(s.datavalue).value),id=str(v.id),kind=id&&idKind(id);
     return id&&kind===v['entity-type']&&Number(v['numeric-id'])===Number(id.slice(1))?id:undefined;
 }
-export function auditWikiLinks(input:LinkAuditInput) {
+function classifyTarget(target:Target,siteRoutes:boolean) {
+    if(!siteRoutes&&target.existence==='missing-captured')return 'missing-entity';
+    if(!siteRoutes&&target.existence==='redirect-captured')return 'redirect-unresolved';
+    if(target.schemeVariant==='unverified')return 'candidate-only';
+    if(['entity-iri','entity-page','page','site-root'].includes(target.kind))return 'specific-route';
+    return target.kind==='external'?'external-url':'candidate-only';
+}
+
+// Standalone entity audits still need entity evidence. Discovery only
+// establishes that the source links to a verified installation's route.
+export function auditWikiLinks(input:LinkAuditInput,scope:'entity'|'site'='entity') {
+    const siteRoutes=scope==='site';
     if(!Array.isArray(input.sites)||!input.sites.length||new Set(input.sites.map(s=>s.id)).size!==input.sites.length)throw Error('Supply distinct site profiles');
-    const profiles=input.sites.map(profile);
+    const profiles=input.sites.map(site=>({...profile(site),siteRoutes}));
     const rows=new Map<string,LinkRow>(), reviews:Review[]=[], declared:unknown[]=[];
     for(const p of profiles){
         if(p.site.scan===false)continue;
@@ -452,14 +471,13 @@ export function auditWikiLinks(input:LinkAuditInput) {
         }
         for(const d of decl.values())declared.push({site:p.site.id,property:d.property,actualUses:d.uses,scope:'captured snaks only',templates:d.templates,targets:d.targets,invalid:d.invalid,malformedTemplates:d.malformedTemplates});
     }
-    const {grouped,deduplicatedRows}=groupSchemeTwins([...rows.values()]);
-    const schemeReview=schemeObservations(grouped,profiles,deduplicatedRows);
+    const {grouped,deduplicatedRows}=groupSchemeTwins([...rows.values()],siteRoutes);
+    const schemeReview=schemeObservations(grouped,profiles,deduplicatedRows,siteRoutes);
     const links=grouped.map(r=>({
         ...r,
         sourceEvidence: ['item','property','lexeme','entityschema'].includes(r.source.kind)&&r.source.entity?'entity-api-and-namespace':
             r.source.kind==='page'?'non-entity-namespace':'unattributed-or-ambiguous-source',
-        targetEvidence: r.target.existence==='missing-captured'?'missing-entity':r.target.existence==='redirect-captured'?'redirect-unresolved':r.target.schemeVariant==='unverified'?'candidate-only':['entity-iri','entity-page','page','site-root'].includes(r.target.kind)?'specific-route':
-            r.target.kind==='external'?'external-url':'candidate-only',
+        targetEvidence: classifyTarget(r.target,siteRoutes),
         // Evidence records distinguish structural role, rank, and generated vs
         // rendered observation; no candidate implies external entity existence.
         structuralEvidence: r.evidence.some(e=>e.slot==='main'&&['normal','preferred'].includes(e.rank??'')&&['url-statement','formatter-derived','target-declaration-derived'].includes(e.method))?
@@ -497,7 +515,7 @@ export function auditWikiLinks(input:LinkAuditInput) {
         if(r.targetEvidence==='candidate-only')pair.candidateRoutes++;
         if(r.target.existence==='missing-captured')pair.missingTargets++;
     }
-    return {schemeReview,summary:{sites:profiles.length,uniqueSourcePageUrls:links.length,methods:counts,evidenceCounts,matrix,review:reviews.length,
+    return {siteRoutes,schemeReview,summary:{sites:profiles.length,uniqueSourcePageUrls:links.length,methods:counts,evidenceCounts,matrix,review:reviews.length,
         missingCapturedTargets:links.filter(r=>r.target.existence==='missing-captured').length,declaredFormatters:declared.length,declaredUnusedInCapture:declared.filter(d=>obj(d).actualUses===0).length,
         scope:'captured evidence only; no negative inference, target fetches or equivalence assertions'},links,relationships:[...pairs.values()],reviews,declarations:declared,
         captures:input.sites.map(s=>({site:s.id,notes:s.captureNotes??[]})),

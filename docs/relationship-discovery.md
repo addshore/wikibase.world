@@ -31,11 +31,35 @@ optional and uses the fixed same-installation REST path. Every selected source i
 scanned through all API pages within the scope described below, including
 both HTTP and HTTPS external links and all local top-level entity claims.
 
-For target verification, it considers only unambiguous online registered
-hosts appearing in captured URL strings/templates, reads siteinfo and the
-specific target entity identities from the same guarded API, and requires
-known target entity existence for data links. Target-only entity lookups
-request info, not all target claims.
+### What the link proves
+
+The question is **does this site link to that installation?**, not whether
+each destination still exists. For each unambiguous online registered
+destination, discovery reads its Action API siteinfo. Successful siteinfo
+responses are reused within the run. It matches the advertised concept
+base and entity namespaces or the article path, without requesting the
+linked pages or sending batches of linked IDs to the destination.
+
+- A current URL statement pointing at a Commons file, category or a MaRDI
+  article is a **statement** link. A used, unambiguous formatter can also
+  supply the URL. A formatter declaration alone is not a link.
+- An independently authored ordinary page link is a **wiki-page** link,
+  even when it points to an entity. A rendered URL on an entity does not
+  become a second wiki-page link.
+- A missing or redirected destination title can still establish a site
+  link. This is not a working-link or entity-equivalence assertion.
+  Unrecognised paths, ambiguous hosts and malformed entity routes do not
+  qualify. References and qualifiers alone are insufficient.
+- Media repositories such as Commons can be destinations without Item or
+  Property namespaces if they advertise their own Wikibase concept base,
+  a file namespace and the media datatype. This exception never admits
+  them as Item/Property sources.
+
+The artifact records the route kind separately from any captured evidence
+of page existence. The standalone [entity audit](link-audit.md) still uses
+its stricter target-entity checks. Before writing, Addbot still re-reads
+the two **Wikibase World** items, not the individual destination pages.
+
 Sources are processed sequentially with pacing; a 429 pauses further
 external requests for the run. Missing siteinfo or partial responses
 are held, never treated as negative evidence.
@@ -51,7 +75,7 @@ additional link evidence or a way to choose between conflicting URLs.
 Other role, rank, malformed-template and target-identity checks are unchanged.
 No local item or property ID is assumed to be a remote ID. Exact HTTP(S)
 scheme twins for a validated same-host entity route can be recognized
-through normal target-ID verification, including Wikidata’s advertised
+through the site’s exact advertised routes, including Wikidata’s advertised
 HTTP concept base (see [link-audit.md](link-audit.md)). Identical verified
 source-page/entity routes count once, keeping raw snak evidence distinct.
 The JSON artifact and job summary include scheme-variant counts and
@@ -295,9 +319,8 @@ missing page produces an incomplete scan, not a smaller successful sample:
 - Every suspicious ordinary starter page needing source content, in
   50-page batches, using the same conservative starter policy.
 - All matching **unambiguous online registered target installations**,
-  their siteinfo and all recognized target entity IDs in 50-ID batches.
-  Missing or redirected target entities are not positive data evidence.
-  No observed URL is itself fetched.
+  verified via siteinfo. The legacy target entity request/check counters
+  are both zero for new scans. No observed URL is itself fetched.
 
 Entity, rendered protocol, starter and target coverage are reported
 individually. Complete means the selected acquisition scope exhausted
@@ -313,7 +336,7 @@ hostname matches alone never become typed relationships.
 A run-wide 40-minute external-request admission deadline (25-second
 per-request maximum, shortened at deadline) leaves time within the one-hour
 workflow to produce the report. HTTP 429 stops further external requests.
-Malformed/repeated cursors, missing source entities, target lookup
+Malformed/repeated cursors, missing source entities, destination profile
 failures and unfinished phases are marked incomplete, with valid earlier
 observations retained. A source that cannot be profiled is held. Very
 large sites may need a separate run and still may exceed the runtime

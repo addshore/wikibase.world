@@ -22,7 +22,7 @@ function fixture() {
         source:'Q2',target:'Q3',sourceRoot:'https://source.example',targetRoot:'https://target.example',
         sourceApi:'https://source.example/w/api.php',retrieved:'2026-12-31T10:20:30.000Z',targetRevision:30,
         evidence:[
-            {type:'data',sourceEntity:'Q90',sourceRevision:1234,targetEntity:'Q10',methods:['url-statement']},
+            {type:'data',sourceEntity:'Q90',sourceRevision:1234,targetEntity:'Q10',targetRoute:'entity-iri',methods:['url-statement']},
             {type:'community',sourcePageId:100,sourceNamespace:0,methods:['ordinary-page-link']},
         ],
         forward:{
@@ -238,4 +238,23 @@ test('manually typing an ineligible key cannot bypass the completion guard',asyn
     assert.equal(result.held,1);
     assert.equal(result.written,0);
     assert.equal(f.edits.length,0);
+});
+
+test('only a supported page route can justify a data edit without a destination entity ID',async()=>{
+    for(const [route,method,expected] of [
+        ['page','url-statement',1],['page','formatter-derived',1],['page','ordinary-page-link',0],
+        ['site-path-candidate','url-statement',0],['entity-iri','url-statement',0],['site-root','url-statement',0],
+    ] as const){
+        const f=fixture();
+        f.report.proposals[0].evidence=[{type:'data',sourceEntity:'Q90',sourceRevision:1234,
+            targetRoute:route,methods:[method]}];
+        const result=await applyForwardLinkPlans(f.report,['Q2:P55:Q3'],f.deps);
+        assert.equal(result.written,expected);
+        assert.equal(f.edits.length,expected);
+        if(expected){
+            const serialized=JSON.stringify(f.edits[0]);
+            assert.ok(serialized.includes('source.example/w/api.php?action=query&revids=1234'));
+            assert.ok(!serialized.includes('target.example'));
+        }
+    }
 });
