@@ -304,12 +304,12 @@ export async function verifyRelationshipSchema(get:typeof fetch,schema=confirmed
     return schema;
 }
 
-export async function readRelationshipClaims(ids:string[],get:typeof fetch):Promise<RegistryEntity[]>{
+export async function readRelationshipClaims(ids:string[],get:typeof fetch,skipUnavailable=false):Promise<RegistryEntity[]>{
     const rows:RegistryEntity[]=[];
     for(let i=0;i<ids.length;i+=50){
         const batch=ids.slice(i,i+50);
         const url=new URL('https://wikibase.world/w/api.php');
-        url.search=new URLSearchParams({action:'wbgetentities',ids:batch.join('|'),props:'info|claims',redirects:'no',format:'json',formatversion:'2'}).toString();
+        url.search=new URLSearchParams({action:'wbgetentities',ids:batch.join('|'),props:'info|claims|labels',languages:'en|mul',redirects:'no',format:'json',formatversion:'2'}).toString();
         const response=await get(url,{headers:{'User-Agent':'WikibaseWorld-Addbot-LinkDiscovery/1.0 (https://github.com/addshore/wikibase.world)'},redirect:'error'});
         if(response.status!==200)throw Error('Registry relationship lookup failed');
         const data=obj(await response.json());
@@ -317,9 +317,11 @@ export async function readRelationshipClaims(ids:string[],get:typeof fetch):Prom
         for(const id of batch){
             const e=obj(obj(data.entities)[id]);
             if(e.id!==id||e.type!=='item'||Object.hasOwn(e,'missing')||e.redirects||!Number.isSafeInteger(e.lastrevid)||!e.claims||typeof e.claims!=='object'||(Array.isArray(e.claims)&&e.claims.length!==0)){
+                if(skipUnavailable)continue;
                 throw Error('Incomplete registry relationship lookup');
             }
-            rows.push({id,lastrevid:Number(e.lastrevid),claims:obj(e.claims)});
+            const label=obj(obj(e.labels).en).value??obj(obj(e.labels).mul).value;
+            rows.push({id,lastrevid:Number(e.lastrevid),claims:obj(e.claims),...(typeof label==='string'&&{label})});
         }
     }
     return rows;
@@ -377,14 +379,14 @@ export async function runRelationshipCli(args:string[]){
         const claims=(ids:string[])=>readRelationshipClaims(ids,freshGet);
         const redirects=(ids:string[],world:World[])=>readLegacyRedirects(ids,world,freshGet);
         dependencies={schema,registry,claims,redirects,legacyCapture:(source,pages)=>captureLegacyDepth(source,ask,pages),fullCapture:(source,sites)=>captureFullRelationshipSource(source,sites,ask,{dataLinks:options.dataLinks,communityLinks:options.communityLinks}),capture:async()=>{throw Error('Live sampling disabled');}};
-        if(edit)writeDependencies={registry,claims,redirects,edit,pause:()=>new Promise(resolve=>setTimeout(resolve,1000))};
+        if(edit)writeDependencies={registry,claims:ids=>readRelationshipClaims(ids,freshGet,true),redirects,edit,pause:()=>new Promise(resolve=>setTimeout(resolve,1000))};
     }
     const report=await runLinkDiscovery(options,dependencies);
     const writes=writeDependencies?await applyForwardLinkPlans(report,options.allowlist,writeDependencies):undefined;
     const delivery={...report,...(writes&&{mode:'write-verified-forward-additions',writes})};
     console.log(JSON.stringify(delivery,null,2));
     console.error(JSON.stringify({selected:report.selected,nextAfter:report.nextAfter,remaining:report.remaining,revisit:report.revisit,...report.summary,
-        ...(writes&&{attempted:writes.attempted,written:writes.written,writeHeld:writes.held,writeFailed:writes.failed})}));
+        ...(writes&&{attemptedEdits:writes.attemptedEdits,verifiedEdits:writes.verifiedEdits,attempted:writes.attempted,written:writes.written,writeHeld:writes.held,writeFailed:writes.failed})}));
     if((report.selected.length && report.held.length===report.selected.length)||writes?.failed||writes?.stopped)process.exitCode=1;
     return delivery;
 }

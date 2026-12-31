@@ -162,12 +162,17 @@ that run, not arbitrary allowlist keys. After the initial registry load
 it refreshes recent changes before each write (rather than reloading every
 site). It then freshly re-reads the exact registry endpoint items and
 verifies canonical identity and base revisions, including any confirmed
-own previous edits and legacy redirects. Writes include P21 source
+own previous edits and legacy redirects. Valid additions for a source item
+share one edit across both link types. Stale or duplicate targets are
+skipped independently. Short summaries name the destinations; longer ones
+give counts by type. Each statement includes its own P21 source
 evidence (a verified source Action API and captured page/entity
 identifier or revision) and P22 retrieval day, not a raw scraped URL.
 No sample counts are stored as total counts. Each edit is read back,
 and unknown response or mismatch stops the run without blind retry.
-The public artifact lists attempted/written/held/failed keys and reasons.
+The artifact reports edit totals separately from statement totals and
+lists each key with its result and shared revision on success. An uncertain
+edit marks all submitted keys failed, even if the server may have saved them.
 
 ## Local invocation
 
