@@ -6,9 +6,9 @@ import type { World } from './sources/metadata-registry.js';
 type Direction = { item?:string; property?:string; target:string; baseRevision?:number; action:string };
 type Proposal = {
     source:string; target:string; sourceRoot?:string; targetRoot?:string;
-    sourceApi?:string; retrieved?:string; targetRevision?:number;
+    sourceApi?:string; articlePath?:string; retrieved?:string; targetRevision?:number;
     forward:{data?:Direction; community?:Direction};
-    evidence:{type:string;sourceEntity?:string;sourcePageId?:number;sourceNamespace?:number;sourceRevision?:number;targetEntity?:string;targetRoute?:string;methods:string[]}[];
+    evidence:{type:string;sourceEntity?:string;sourcePageId?:number;sourceNamespace?:number;sourceRevision?:number;definitionRevision?:number;targetEntity?:string;targetRoute?:string;methods:string[]}[];
 };
 export interface ForwardLinkReport {
     eligibleAllowlistKeys:string[];
@@ -59,10 +59,14 @@ export function createForwardLinkEdit(username:string,password:string) {
     });
 }
 
+// Only append fixed special-page titles to a conventional local path.
+// Script-style article URLs, query strings and arbitrary templates are not copied.
+export function safeArticlePath(path:unknown) {
+    return typeof path==='string'&&/^\/(?:[A-Za-z0-9_-]+\/)*\$1$/.test(path)?path:undefined;
+}
+
 function references(p:Proposal,property:string) {
     // Never publish arbitrary captured link URLs or formatter templates.
-    // A reference is the source's advertised Action API, with only fixed
-    // parameters and captured typed IDs, and the actual retrieval day.
     if(typeof p.retrieved!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(p.retrieved)) return;
     const stamp=new Date(p.retrieved);
     if(!Number.isFinite(stamp.getTime())||stamp.toISOString().slice(0,19)!==p.retrieved.slice(0,19)) return;
@@ -76,23 +80,47 @@ function references(p:Proposal,property:string) {
     const data=property==='P55';
     const support=p.evidence.find(e=>{
         if(!data)return e.type==='community'&&positive(e.sourcePageId)&&
-            Number.isInteger(e.sourceNamespace)&&e.methods.includes('ordinary-page-link');
+            Number.isSafeInteger(e.sourceNamespace)&&e.sourceNamespace!>=0&&e.methods.includes('ordinary-page-link');
         if(e.type!=='data'||typeof e.sourceEntity!=='string'||!/^[QPL][1-9]\d*(?:-[FS][1-9]\d*)?$/.test(e.sourceEntity))return false;
         // A page URL can be the value of a statement without naming any
         // target entity. Keep the reference on the source, not that URL.
         if(e.targetRoute==='page')return e.targetEntity===undefined&&
+            e.methods.some(m=>m==='url-statement'||m==='formatter-derived');
+        if(e.targetRoute==='direct-property')return p.target==='Q1'&&p.targetRoot==='https://www.wikidata.org'&&
+            typeof e.targetEntity==='string'&&/^P[1-9]\d*$/.test(e.targetEntity)&&
             e.methods.some(m=>m==='url-statement'||m==='formatter-derived');
         return (e.targetRoute==='entity-iri'||e.targetRoute==='entity-page')&&
             typeof e.targetEntity==='string'&&/^[QPLE][1-9]\d*$/.test(e.targetEntity)&&
             e.methods.some(m=>['url-statement','formatter-derived','target-declaration-derived'].includes(m));
     });
     if(!support) return;
-    api.search=new URLSearchParams(positive(support.sourceRevision)?
-        {action:'query',revids:String(support.sourceRevision),prop:'revisions',rvprop:'ids|content',rvslots:'main',format:'json'}:
-        data?{action:'wbgetentities',ids:support.sourceEntity!,props:'claims',format:'json'}:
-        {action:'query',pageids:String(support.sourcePageId),prop:'extlinks',ellimit:'max',format:'json'}).toString();
+    const path=safeArticlePath(p.articlePath);
+    const special=(title:string)=>api.origin+path!.replace('$1','Special:'+title);
+    const revisionUrl=(revision:number)=>{
+        if(path)return special('PermanentLink/'+revision);
+        const params=new URLSearchParams({action:'query',revids:String(revision),prop:'revisions',rvprop:'ids|content',rvslots:'main',format:'json'});
+        return api.href+'?'+params;
+    };
+    const urls=new Set<string>();
+    if(!data&&path&&p.targetRoot){
+        let target:URL;
+        try { target=new URL(p.targetRoot); } catch { return; }
+        if(target.origin!==p.targetRoot||target.protocol!=='https:')return;
+        const params=new URLSearchParams({target:target.hostname,namespace:String(support.sourceNamespace),limit:'100'});
+        urls.add(special('LinkSearch')+'?'+params);
+    }else if(positive(support.sourceRevision)){
+        urls.add(revisionUrl(support.sourceRevision));
+    }else{
+        const params=data?new URLSearchParams({action:'wbgetentities',ids:support.sourceEntity!,props:'claims',format:'json'}):
+            new URLSearchParams({action:'query',pageids:String(support.sourcePageId),prop:'extlinks',ellimit:'max',format:'json'});
+        urls.add(api.href+'?'+params);
+    }
+    if(data&&positive(support.definitionRevision)&&
+        support.methods.some(m=>m==='formatter-derived'||m==='target-declaration-derived')){
+        urls.add(revisionUrl(support.definitionRevision));
+    }
     return [{snaks:{
-        P21:[{snaktype:'value',property:'P21',datatype:'url',datavalue:{type:'string',value:api.href}}],
+        P21:[...urls].map(value=>({snaktype:'value',property:'P21',datatype:'url',datavalue:{type:'string',value}})),
         P22:[{snaktype:'value',property:'P22',datatype:'time',datavalue:{type:'time',value:{
             time:'+'+stamp.toISOString().slice(0,10)+'T00:00:00Z',timezone:0,before:0,after:0,precision:11,
             calendarmodel:'http://www.wikidata.org/entity/Q1985727',
@@ -166,11 +194,18 @@ function verified(before:RegistryEntity,after:RegistryEntity,links:Addition[]) {
             if(claim.type!=='statement'||claim.rank!=='normal'||claim.qualifiers||
                 refs.length!==1||Object.keys(snaks).length!==2)return false;
             for(const p of ['P21','P22'] as const){
-                const actual=arr(snaks[p]);
-                const expected=link.references[0].snaks[p][0];
-                const snak=obj(actual[0]);
-                if(actual.length!==1||snak.snaktype!=='value'||snak.property!==p||
-                    snak.datatype!==expected.datatype||!sameValue(snak.datavalue,expected.datavalue))return false;
+                // The server may reorder URL snaks; consume each match exactly once.
+                const actual=arr(snaks[p]).slice();
+                for(const expected of link.references[0].snaks[p]){
+                    const index=actual.findIndex(value=>{
+                        const snak=obj(value);
+                        return snak.snaktype==='value'&&snak.property===p&&snak.datatype===expected.datatype&&
+                            sameValue(snak.datavalue,expected.datavalue);
+                    });
+                    if(index<0)return false;
+                    actual.splice(index,1);
+                }
+                if(actual.length)return false;
             }
         }
         if(!sameValue(previous,current))return false;

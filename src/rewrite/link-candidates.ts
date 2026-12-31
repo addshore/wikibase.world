@@ -25,6 +25,7 @@ interface Support {
     sourcePageId?: number;
     sourceNamespace?: number;
     sourceRevision?: number;
+    definitionProperty?: string;
     url: string;
     targetEntity?: string;
     targetRoute: Row['target']['kind'];
@@ -55,7 +56,7 @@ function checkedExclusions(raw: unknown, sites: Set<string>): LinkExclusion[] {
 }
 function dataEvidence(row: Row,siteRoutes:boolean) {
     if(row.sourceEvidence!=='entity-api-and-namespace'||row.targetEvidence!=='specific-route')return [];
-    const entity=['entity-iri','entity-page'].includes(row.target.kind);
+    const entity=['entity-iri','entity-page','direct-property'].includes(row.target.kind);
     // A URL in a statement is still a statement link when it points to
     // an article, file or category. Never promote an arbitrary host or root.
     if(!entity&&!(siteRoutes&&row.target.kind==='page'))return [];
@@ -69,7 +70,7 @@ function communityEvidence(row: Row) {
     // a guess from a hostname or entity-shaped URL. Entity audits can
     // additionally exclude missing or unresolved redirect targets.
     if (row.sourceEvidence !== 'non-entity-namespace' || row.targetEvidence !== 'specific-route' ||
-        !['entity-iri','entity-page','page','site-root'].includes(row.target.kind)) return [];
+        !['entity-iri','entity-page','direct-property','page','site-root'].includes(row.target.kind)) return [];
     return row.evidence.filter(e => e.method === 'ordinary-page-link');
 }
 function reviewReason(row: Row,siteRoutes:boolean) {
@@ -120,6 +121,8 @@ export function selectLinkCandidates(audit: Audit, options: LinkSelectionOptions
             if (!group) { group = { type,source:row.sourceSite,target:row.target.site,support:[] }; groups.set(key,group); }
             group.support.push({ rowIndex,sourceTitle:row.source.title,sourceEntity:row.source.entity,sourcePageId:row.source.pageid,sourceNamespace:row.source.ns,sourceRevision:row.source.revision,url:row.url,
                 targetEntity:row.target.entity,targetRoute:row.target.kind,methods:[...new Set(evidence.map(e=>e.method))],
+                // Cite the property carrying the template, not the formatter role itself.
+                definitionProperty:evidence.find(e=>e.method==='formatter-derived'||e.method==='target-declaration-derived')?.property,
                 statements:evidence.filter(e=>e.statement).map(e=>({statement:e.statement,property:e.property,path:e.path})) });
         }
     }

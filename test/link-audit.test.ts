@@ -379,3 +379,59 @@ test('only a real identifier value with a clean formatter route makes a page lin
     assert.deepEqual(sel.included,{data:1,community:0});
     assert.deepEqual(sel.candidates[0].support.map(r=>r.url),[B+'/wiki/Category:Radio_Towers']);
 });
+
+test('canonical Wikidata direct-property IRIs are positive route evidence, not inferred equivalences',()=>{
+    const a=site('Q8',A), b=site('Q1','https://www.wikidata.org');
+    const general=(b.siteinfo!.query as {general:Record<string,unknown>}).general;
+    general['wikibase-conceptbaseuri']='http://www.wikidata.org/entity/';
+    const predicate='http://www.wikidata.org/prop/direct/P31';
+    a.entities!.P1=entity('P1',{P2:[statement('P2','url',predicate),statement('P2','url',predicate.replace('http:','https:'))]},'string');
+    const result=auditWikiLinks({sites:[a,b]},'site');
+    assert.equal(result.links.length,1);
+    assert.equal(result.links[0].target.kind,'direct-property');
+    assert.equal(result.links[0].target.entity,'P31');
+    assert.equal(result.links[0].target.existence,'not-checked');
+    assert.equal(result.links[0].rawUrls.length,2);
+    assert.equal(result.schemeReview.summary.deduplicatedRows,1);
+    assert.equal(selectLinkCandidates(result,{dataLinks:true,communityLinks:true}).candidates[0].support.length,1);
+    assert.equal(selectLinkCandidates(auditWikiLinks({sites:[a,b]}),{dataLinks:true,communityLinks:true}).candidates.length,0);
+
+    for(const raw of ['/prop/direct/P0','/prop/direct/Q31','/prop/P31','/prop/statement/P31','/prop/direct/P31/','/prop/direct/P31?x=1','/prop/direct/P31#x','/prop/direct/%5031','/prop/direct/P99999999999999999999999999999999999']){
+        a.entities!.P1=entity('P1',{P2:[statement('P2','url','https://www.wikidata.org'+raw)]},'string');
+        assert.equal(selectLinkCandidates(auditWikiLinks({sites:[a,b]},'site'),{dataLinks:true,communityLinks:true}).candidates.length,0,raw);
+    }
+    a.entities!.P1=entity('P1',{P2:[statement('P2','url',predicate)]},'string');
+    const opts={dataLinks:true,communityLinks:true};
+    const count=(target:LinkSite,extra:LinkSite[]=[])=>selectLinkCandidates(auditWikiLinks({sites:[a,target,...extra]},'site'),opts).candidates.length;
+    assert.equal(count({...b,id:'Q99'}),0);
+    assert.equal(count({...b,siteinfo:undefined}),0);
+    assert.equal(count(b,[{...b,id:'Q99'}]),0);
+    assert.equal(count(b,[{id:'Q99',baseUrl:'https://www.wikidata.org/prop/'}]),0);
+    delete (b.siteinfo!.query as {namespaces:Record<string,unknown>}).namespaces['122'];
+    assert.equal(count(b),0);
+    const c=site('Q1',B);
+    a.entities!.P1=entity('P1',{P2:[statement('P2','url',B+'/prop/direct/P31')]},'string');
+    assert.equal(count(c),0);
+});
+
+test('direct-property formatters can count actual uses without promoting declarations or incidental mentions',()=>{
+    const a=site('Q8',A),b=site('Q1','https://www.wikidata.org');
+    a.formatterRoles=[{property:'P15',evidence:'explicit formatter role'}];
+    const predicate=b.baseUrl+'/prop/direct/P31';
+    a.entities!.P5=entity('P5',{P15:[statement('P15','string',b.baseUrl+'/prop/direct/$1')]},'external-id');
+    a.entities!.Q1=entity('Q1',{P5:[statement('P5','external-id','P31')],P7:[statement('P7','string',predicate)],P8:[
+        statement('P8','url',predicate,'deprecated',{rank:'deprecated'}),
+        statement('P8','url','https://else.example/','qual',{qualifiers:{P8:[snak('P8','url',predicate)]}})]});
+    assert.equal(selectLinkCandidates(auditWikiLinks({sites:[a,b]},'site'),{dataLinks:true,communityLinks:true}).candidates[0].support[0].methods.join(','),'formatter-derived');
+    assert.deepEqual(selectLinkCandidates(auditWikiLinks({sites:[a,b]},'site'),{dataLinks:true,communityLinks:true}).candidates[0].support.map(s=>s.sourceEntity),['Q1']);
+});
+
+test('mixed direct-property and property entity formatters still recognize one used destination',()=>{
+    const a=site('Q8',A),b=site('Q1','https://www.wikidata.org');
+    a.formatterRoles=[{property:'P15',evidence:'explicit formatter role'}];
+    a.entities!.P5=entity('P5',{P15:[statement('P15','string',b.baseUrl+'/prop/direct/$1'),statement('P15','string',b.baseUrl+'/entity/$1')]},'external-id');
+    a.entities!.Q1=entity('Q1',{P5:[statement('P5','external-id','P31')]});
+    const result=auditWikiLinks({sites:[a,b]},'site');
+    assert.equal(result.links[0].evidence[0].alternatives?.length,2);
+    assert.equal(selectLinkCandidates(result,{dataLinks:true,communityLinks:true}).candidates[0].support.length,1);
+});

@@ -9,7 +9,7 @@ import { auditWikiLinks, type LinkSite } from '../link-audit.js';
 import { selectLinkCandidates } from '../link-candidates.js';
 import { reviewLegacyLinks, summarizeLegacyDepth } from '../legacy-link-review.js';
 import {legacyRelationshipIds,parseLegacyRedirects,readLegacyRedirects} from '../relationship-redirects.js';
-import {applyForwardLinkPlans,createForwardLinkEdit,parseForwardAllowlist,type ForwardLinkDependencies} from '../relationship-writer.js';
+import {safeArticlePath,applyForwardLinkPlans,createForwardLinkEdit,parseForwardAllowlist,type ForwardLinkDependencies} from '../relationship-writer.js';
 
 export interface LinkRunOptions {
     limit:number;
@@ -155,13 +155,19 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
     // arbitrary page text, formatter templates or raw API responses.
     const safeStatement=(value:unknown)=>typeof value==='string'&&/^[A-Za-z0-9$#-]+$/.test(value)?value:undefined;
     const safeSupport=(support:ReturnType<typeof selectLinkCandidates>['candidates'][number]['support'][number],sourceId:string)=>{
-        const matches=successes.find(c=>c.source.id===sourceId)?.source.pageSources?.filter(page=>
+        const site=successes.find(c=>c.source.id===sourceId)?.source;
+        const prop=support.definitionProperty;
+        const definition=prop&&/^P[1-9]\d*$/.test(prop)?site?.entities?.[prop]:undefined;
+        const definitionRevision=definition&&definition.id===prop&&definition.type==='property'&&
+            typeof definition.lastrevid==='number'&&Number.isSafeInteger(definition.lastrevid)&&definition.lastrevid>0?
+            definition.lastrevid:undefined;
+        const matches=site?.pageSources?.filter(page=>
             page.pageid===support.sourcePageId&&page.ns===support.sourceNamespace&&
             page.title.replace(/_/g,' ')===support.sourceTitle.replace(/_/g,' '))??[];
         return {
             rowIndex:support.rowIndex,sourceEntity:support.sourceEntity,sourcePageId:support.sourcePageId,sourceNamespace:support.sourceNamespace,
             sourceRevision:support.sourceRevision??(matches.length===1?matches[0].revision:undefined),targetEntity:support.targetEntity,targetRoute:support.targetRoute,
-            methods:support.methods,statements:support.statements.map(s=>({...s,statement:safeStatement(s.statement)})),
+            definitionRevision,methods:support.methods,statements:support.statements.map(s=>({...s,statement:safeStatement(s.statement)})),
         };
     };
     const safeCandidate=(candidate:ReturnType<typeof selectLinkCandidates>['candidates'][number])=>({
@@ -223,11 +229,10 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
         const general=obj(obj(c.source.siteinfo?.query).general);
         const root=new URL(c.source.baseUrl).origin;
         const script=general.scriptpath;
-        // Only a validated conventional same-origin API endpoint is
-        // exported for reference preparation, never an arbitrary page URL.
+        // Only conventional API and article paths, never arbitrary page URLs.
         const sourceApi=typeof script==='string'&&['/w',''].includes(script.replace(/\/$/,''))?
             root+script.replace(/\/$/,'')+'/api.php':undefined;
-        return [c.source.id,{sourceApi,retrieved:c.checked}];
+        return [c.source.id,{sourceApi,articlePath:safeArticlePath(general.articlepath),retrieved:c.checked}];
     }));
     const nextAfter=options.items?undefined:selected.at(-1)??options.after;
     const remaining=options.items?undefined:online.filter(site=>!nextAfter||Number(site.id.slice(1))>Number(nextAfter.slice(1))).length;
