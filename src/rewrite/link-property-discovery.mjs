@@ -2,7 +2,7 @@
 const labels = {
     identifier: new Set(['wikidata entity identifier','wikidata entity id','wikidata item id','wikidata property id','wikidata id','wikidata mapping','wikidata identifier','wikidata uri','wikidata equivalent id','wikidata property']),
     exact: new Set(['exact match','same as','equivalent property','identical property','equivalent to','equivalent property in wikidata']),
-    formatter: new Set(['formatter url','url formatter']),
+    formatter: new Set(['formatter url','url formatter','formatter uri','uri formatter']),
 };
 const datatypes = {
     identifier: new Set(['external-id','string','url']),
@@ -120,19 +120,31 @@ export function discover(sites,targets={},manifests={}){
             const valid=c.uses.filter(u=>expand(u.value,'P1630'));
             if(valid.length){c.accepted=true;c.corroboration.push({kind:'used-formatter-template',count:valid.length});}
         }
+        // URI is a broader label than URL: accept it for bootstrapping only.
+        // It must map explicitly to P1630 (not an RDF concept URI property)
+        // before its templates can be used in the actual link classifier.
+        const provisionalUris = formatters.filter(c =>
+            c.seedMatches.length && c.seedMatches.every(n => n === 'formatter uri' || n === 'uri formatter') &&
+            !c.corroboration.some(e => e.kind === 'manifest-role-declaration'));
         const wdIds=candidates.filter(c=>c.role==='identifier'&&c.compatibleDatatype);
         const exacts=candidates.filter(c=>c.role==='exact'&&c.compatibleDatatype);
         for(const c of [...wdIds,...exacts]){
             const direct=c.uses.map(u=>({...u,target:wikidataUri(u.value)})).filter(u=>u.target);
             if(direct.length){c.accepted=true;c.corroboration.push({kind:'actual-explicit-wikidata-uri',count:direct.length,propertyTargets:direct.filter(u=>u.target.kind==='property').length});}
         }
-        for(const c of wdIds){
-            const templates=formatters.filter(f=>f.accepted).flatMap(f=>f.uses.filter(u=>u.subject===c.property).map(u=>({...u,formatterRole:f.property})));
-            const wdTemplates=templates.filter(t=>wikidataUri(expand(t.value,'P1630'))?.id==='P1630'||wikidataUri(expand(t.value,'Q42'))?.id==='Q42');
-            const foreign=templates.some(t=>{const expanded=expand(t.value,'Q42');if(!expanded)return false;
-                try{return !['www.wikidata.org','wikidata.org'].includes(new URL(expanded).hostname);}catch{return true;}});
-            if(wdTemplates.length&&!foreign){c.accepted=true;c.wdTemplates=wdTemplates;c.corroboration.push({kind:'formatter-declares-wikidata-target',templates:wdTemplates.map(t=>({property:t.formatterRole,value:t.value,statement:t.statement}))});}
-        }
+        const refreshIdentifierTemplates = () => {
+            for(const c of wdIds){
+                c.wdTemplates = [];
+                c.corroboration = c.corroboration.filter(x => x.kind !== 'formatter-declares-wikidata-target');
+                c.accepted = c.corroboration.length > 0;
+                const templates=formatters.filter(f=>f.accepted).flatMap(f=>f.uses.filter(u=>u.subject===c.property).map(u=>({...u,formatterRole:f.property})));
+                const wdTemplates=templates.filter(t=>wikidataUri(expand(t.value,'P1630'))?.id==='P1630'||wikidataUri(expand(t.value,'Q42'))?.id==='Q42');
+                const foreign=templates.some(t=>{const expanded=expand(t.value,'Q42');if(!expanded)return false;
+                    try{return !['www.wikidata.org','wikidata.org'].includes(new URL(expanded).hostname);}catch{return true;}});
+                if(wdTemplates.length&&!foreign){c.accepted=true;c.wdTemplates=wdTemplates;c.corroboration.push({kind:'formatter-declares-wikidata-target',templates:wdTemplates.map(t=>({property:t.formatterRole,value:t.value,statement:t.statement}))});}
+            }
+        };
+        refreshIdentifierTemplates();
         const directMappings=()=>{
             const result=[];
             for(const c of [...wdIds,...exacts].filter(c=>c.accepted))for(const u of c.uses){
@@ -147,11 +159,26 @@ export function discover(sites,targets={},manifests={}){
         // Bootstrap exact-match and formatter roles from explicitly corroborated
         // mappings to the known Wikidata role IDs. No local property numbers.
         let mapped=directMappings();
+        // Discard speculative URI roles that lack a real local property mapping
+        // to Wikidata P1630, or contradict another explicit mapping. Then
+        // recompute identifier expansions without those roles.
+        for (const c of provisionalUris) {
+            const targets = new Set([
+                ...mapped.filter(m => m.sourceProperty === c.property).map(m => m.target),
+                ...manifest.declarations.filter(d => d.property === c.property).map(d => d.target),
+            ]);
+            if (targets.size !== 1 || !targets.has('P1630')) {
+                c.accepted = false;
+                c.corroboration = [];
+            }
+        }
+        refreshIdentifierTemplates();
+        mapped = directMappings();
         for(const c of candidates){
             if(!c.compatibleDatatype)continue;
             const target=c.role==='formatter'?'P1630':c.role==='exact'?'P2888':null;
             const proofs=mapped.filter(m=>m.sourceProperty===c.property&&m.target===target);
-            if(proofs.length){c.accepted=true;c.corroboration.push({kind:'explicit-mapping-to-wikidata-role',target,evidence:proofs.map(p=>({mode:p.mode,statement:p.evidence.statement,roleProperty:p.roleProperty}))});}
+            if(proofs.length && (!provisionalUris.includes(c) || c.accepted)){c.accepted=true;c.corroboration.push({kind:'explicit-mapping-to-wikidata-role',target,evidence:proofs.map(p=>({mode:p.mode,statement:p.evidence.statement,roleProperty:p.roleProperty}))});}
         }
         mapped=directMappings();
         for(const m of mapped){
@@ -209,7 +236,7 @@ export function discover(sites,targets={},manifests={}){
     }
     const formatterRolesBySite={};
     const exactMatchRolesBySite={};
-    for(const r of roles)if(r.accepted&&['formatter','exact'].includes(r.role)){
+    for(const r of roles)if(r.accepted&&['formatter','exact'].includes(r.role)&&!conflicted.has(JSON.stringify([r.site,r.property]))){
         const dest=r.role==='formatter'?formatterRolesBySite:exactMatchRolesBySite;
         (dest[r.site]??=[]).push({property:r.property,evidence:r.corroboration.map(e=>e.kind+(e.target?' '+e.target:'')).join('; ')});
     }
