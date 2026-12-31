@@ -1,7 +1,7 @@
 import type { selectLinkCandidates } from './link-candidates.js';
 import type { World } from './sources/metadata-registry.js';
 
-export type RegistryEntity = { id: string; lastrevid: number; claims: Record<string, unknown> };
+export type RegistryEntity = { id: string; lastrevid: number; label?: string; claims: Record<string, unknown> };
 type Candidate = ReturnType<typeof selectLinkCandidates>['candidates'][number];
 export const itemId = (value: unknown): value is string =>
     typeof value === 'string' && /^Q[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value.slice(1)));

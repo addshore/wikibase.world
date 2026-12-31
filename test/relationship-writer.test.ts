@@ -31,36 +31,41 @@ function fixture() {
         },
     };
     const report:ForwardLinkReport={eligibleAllowlistKeys:['Q2:P55:Q3','Q2:P79:Q3'],schema:{dataProperty:'P55',communityProperty:'P79'},options:{dataLinks:true,communityLinks:true},proposals:[proposal]};
+    const summaries:string[]=[];
     const edits:Record<string,unknown>[]=[];
     const claims=async(ids:string[]):Promise<RegistryEntity[]>=>structuredClone(world.filter(e=>ids.includes(e.id)));
     const deps={
         registry:async()=>structuredClone(world),
         claims,
         redirects:async()=>new Map<string,string>(),
-        async edit(data:Record<string,unknown>){
+        async edit(data:Record<string,unknown>,summary:string){
+            summaries.push(summary);
             edits.push(data);
             const row=world.find(e=>e.id===data.id)!;
             assert.equal(row.lastrevid,data.baserevid);
-            const statement=obj(arr(data.claims)[0]);
-            const property=String(obj(statement.mainsnak).property);
-            // Simulate MediaWiki assigning a statement GUID while preserving
-            // all existing claims and the supplied semantic reference data.
-            const next={...statement,id:row.id+'$new-'+property} as unknown as World['claims'][string][number];
-            row.claims[property]=[...(row.claims[property]??[]),next];
+            for(const value of arr(data.claims)){
+                const statement=obj(value);
+                const property=String(obj(statement.mainsnak).property);
+                const next={...statement,id:row.id+'$new-'+property+'-'+(row.claims[property]?.length??0)} as unknown as World['claims'][string][number];
+                row.claims[property]=[...(row.claims[property]??[]),next];
+            }
             return ++row.lastrevid;
         },
     };
-    return {world,report,proposal,edits,deps};
+    return {world,report,proposal,edits,summaries,deps};
 }
 
-test('guarded writer only adds allowlisted forward links, a dated source reference, and verifies both writes at current revisions',async()=>{
+test('guarded writer only adds allowlisted forward links, a dated source reference, and verifies both links in a single revision',async()=>{
     const f=fixture();
     f.world[0].claims.P55=[claim('P55','Q4')];
     const result=await applyForwardLinkPlans(f.report,['Q2:P55:Q3','Q2:P79:Q3'],f.deps);
     assert.equal(result.written,2);
     assert.equal(result.attempted,2);
-    assert.deepEqual(f.edits.map(e=>e.baserevid),[20,21]);
-    assert.deepEqual(f.edits.map(e=>obj(obj(arr(e.claims)[0]).mainsnak).property),['P55','P79']);
+    assert.equal(result.attemptedEdits,1);
+    assert.equal(result.verifiedEdits,1);
+    assert.deepEqual(result.rows.map(r=>r.revision),[21,21]);
+    assert.deepEqual(f.edits.map(e=>e.baserevid),[20]);
+    assert.deepEqual(arr(f.edits[0].claims).map(c=>obj(obj(c).mainsnak).property),['P55','P79']);
     const snaks=obj(obj(arr(obj(arr(f.edits[0].claims)[0]).references)[0]).snaks);
     const reference=new URL(String(obj(obj(arr(snaks.P21)[0]).datavalue).value));
     assert.equal(reference.origin,'https://source.example');
@@ -71,7 +76,7 @@ test('guarded writer only adds allowlisted forward links, a dated source referen
     assert.equal(f.world[1].claims.P56,undefined);
     const rerun=await applyForwardLinkPlans(f.report,['Q2:P55:Q3'],f.deps);
     assert.equal(rerun.written,0);
-    assert.equal(f.edits.length,2);
+    assert.equal(f.edits.length,1);
 });
 
 test('automatic selection writes every eligible key, even beyond five, with fresh base revisions',async()=>{
@@ -90,7 +95,7 @@ test('automatic selection writes every eligible key, even beyond five, with fres
     const result=await applyForwardLinkPlans(f.report,[],f.deps);
     assert.equal(result.written,6);
     assert.deepEqual(result.rows.map(row=>row.key),f.report.eligibleAllowlistKeys);
-    assert.deepEqual(f.edits.map(e=>e.baserevid),[20,21,22,23,24,25]);
+    assert.deepEqual(f.edits.map(e=>e.baserevid),[20]);
 });
 
 test('automatic selection never falls back to proposals, and an explicit key restricts edits',async()=>{
@@ -157,9 +162,9 @@ test('failed readback prevents later edits and never replays an uncertain write'
     const f=fixture();
     const deps={...f.deps,claims:async(ids:string[])=>ids.length===1?[]:f.deps.claims(ids)};
     const result=await applyForwardLinkPlans(f.report,['Q2:P55:Q3','Q2:P79:Q3'],deps);
-    assert.equal(result.failed,1);
-    assert.equal(result.unprocessed,1);
-    assert.equal(result.attempted,1);
+    assert.equal(result.failed,2);
+    assert.equal(result.unprocessed,0);
+    assert.equal(result.attemptedEdits,1);
     assert.equal(result.written,0);
     assert.equal(f.edits.length,1);
 });
@@ -177,21 +182,25 @@ test('strict bounded allowlist and schema, no inverse or accidental write',async
 test('actual wikibase-edit adapter never retries HTML429 and retains sanitized diagnostics',async()=>{
     const original=globalThis.fetch;
     let calls=0,posts=0;
-    globalThis.fetch=async input=>{
+    let sent:URLSearchParams|undefined;
+    globalThis.fetch=async (input,init)=>{
         calls++;
         const action=new URL(String(input)).searchParams.get('action');
         if(action==='login')return Response.json(calls===1?{login:{token:'SECRET'}}:{login:{result:'Success'}},{headers:{'set-cookie':'wiki_session='+'a'.repeat(32)}});
         if(action==='query')return Response.json({query:{tokens:{csrftoken:'a'.repeat(42)}}});
-        assert.equal(action,'wbeditentity');posts++;
+        assert.equal(action,'wbeditentity');posts++;sent=new URLSearchParams(String(init?.body));
         return new Response('<html>SECRET</html>',{status:429,headers:{'Retry-After':'12','set-cookie':'SECRET'}});
     };
     try{
         const f=fixture();
         const edit=createForwardLinkEdit('Addbot','SECRET');
         const result=await applyForwardLinkPlans(f.report,['Q2:P55:Q3','Q2:P79:Q3'],{...f.deps,edit});
-        assert.equal(result.failed,1);
-        assert.equal(result.unprocessed,1);
+        assert.equal(result.failed,2);
+        assert.equal(result.unprocessed,0);
         assert.equal(posts,1);
+        assert.equal(sent?.get('baserevid'),'20');
+        assert.equal(sent?.get('summary'),'Add 2 links: via statements to target.example; via wiki pages to target.example');
+        assert.equal(JSON.parse(sent!.get('data')!).claims.length,2);
         assert.equal(result.rows[0].diagnostic?.httpStatus,429);
         assert.equal(result.rows[0].diagnostic?.retryAfterSeconds,12);
         assert.ok(!JSON.stringify(result).includes('SECRET'));
@@ -256,5 +265,89 @@ test('only a supported page route can justify a data edit without a destination 
             assert.ok(serialized.includes('source.example/w/api.php?action=query&revids=1234'));
             assert.ok(!serialized.includes('target.example'));
         }
+    }
+});
+
+function moreLinks(){
+    const f=fixture();
+    const extra=structuredClone(f.proposal);
+    extra.target='Q4';extra.targetRevision=40;extra.targetRoot='https://other.example';
+    extra.forward.community.target='Q4';
+    f.report.proposals.push(extra);
+    f.report.eligibleAllowlistKeys.push('Q2:P79:Q4');
+    return f;
+}
+
+test('summaries use fresh English labels, fall back to safe hosts, and reflect only accepted targets',async()=>{
+    const {readRelationshipClaims}=await import('../src/rewrite/cli/discover-links.js');
+    for(const variant of ['normal','unsafe','stale','long','collision','shared','missing']){
+        const f=moreLinks();
+        const claims=async(ids:string[])=>readRelationshipClaims(ids,async url=>{
+            const params=new URL(String(url)).searchParams;
+            assert.ok(params.get('props')?.includes('labels'));
+            const entities=Object.fromEntries((await f.deps.claims(ids)).map(e=>{
+                const name=e.id==='Q3'||(variant==='collision'&&e.id==='Q2')||(variant==='shared'&&e.id==='Q4')?
+                    'Wikidata':e.id==='Q2'?'KB Test Wikibase':'Wikimedia Commons';
+                const label=variant==='long'?'猫'.repeat(55)+e.id:variant==='unsafe'?'[[bad]]\n/* hi */':name;
+                if(variant==='stale'&&e.id==='Q4')e.lastrevid++;
+                return [e.id,{...e,type:'item',labels:{en:{value:label}}}];
+            }));
+            if(variant==='missing')delete entities.Q4;
+            return Response.json({entities});
+        },true);
+        const result=await applyForwardLinkPlans(f.report,[],{...f.deps,claims});
+        assert.equal(result.verifiedEdits,1);
+        assert.equal(result.held,variant==='stale'||variant==='missing'?1:0);
+        assert.equal(f.summaries[0],{
+            normal:'Add 3 links: via statements to Wikidata; via wiki pages to Wikidata and Wikimedia Commons',
+            stale:'Add 2 links: via statements to Wikidata; via wiki pages to Wikidata',
+            unsafe:'Add 3 links: via statements to target.example; via wiki pages to target.example and other.example',
+            missing:'Add 2 links: via statements to Wikidata; via wiki pages to Wikidata',
+            collision:'Add 3 links: via statements to target.example; via wiki pages to target.example and Wikimedia Commons',
+            shared:'Add 3 links: via statements to target.example; via wiki pages to target.example and other.example',
+            long:'Add 3 links: 1 via statements; 2 via wiki pages',
+        }[variant]);
+    }
+});
+
+test('interleaved sources reuse confirmed target revisions and retain key order',async()=>{
+    const f=moreLinks();
+    const reverse=structuredClone(f.proposal);
+    reverse.source='Q3';reverse.target='Q2';reverse.targetRevision=20;
+    reverse.sourceRoot='https://target.example';reverse.sourceApi=reverse.sourceRoot+'/w/api.php';
+    reverse.targetRoot='https://source.example';
+    reverse.forward.data={...reverse.forward.data,item:'Q3',target:'Q2',baseRevision:30};
+    f.report.proposals.push(reverse);
+    f.report.eligibleAllowlistKeys.splice(1,0,'Q3:P55:Q2');
+    const result=await applyForwardLinkPlans(f.report,[],f.deps);
+    assert.equal(result.verifiedEdits,2);
+    assert.deepEqual(result.rows.map(r=>r.revision),[21,31,21,21]);
+    assert.deepEqual(result.rows.map(r=>r.key),f.report.eligibleAllowlistKeys);
+});
+
+test('missing, duplicated, mutated or extra claims stop the whole batch and leave the next source untouched',async()=>{
+    for(const variant of ['missing','duplicate','old','extra','reference','rank','revision']){
+        const f=moreLinks();
+        f.report.eligibleAllowlistKeys.push('Q3:P55:Q4');
+        const claims=async(ids:string[])=>{
+            const rows=await f.deps.claims(ids);
+            if(ids.length===1){
+                const c=rows[0].claims;
+                const last=obj(arr(c.P79)[1]);
+                if(variant==='missing')arr(c.P79).pop();
+                if(variant==='duplicate')arr(c.P79).push(last);
+                if(variant==='old')obj(arr(c.P1)[0]).rank='deprecated';
+                if(variant==='extra')c.P56=[claim('P56','Q4')];
+                if(variant==='reference')last.references=obj(arr(c.P55)[0]).references;
+                if(variant==='rank')last.rank='preferred';
+                if(variant==='revision')rows[0].lastrevid++;
+            }
+            return rows;
+        };
+        const result=await applyForwardLinkPlans(f.report,[],{...f.deps,claims});
+        assert.equal(result.failed,3,variant);
+        assert.equal(result.unprocessed,1);
+        assert.equal(result.verifiedEdits,0);
+        assert.equal(f.edits.length,1);
     }
 });

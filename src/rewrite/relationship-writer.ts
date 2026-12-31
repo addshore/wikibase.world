@@ -114,116 +114,188 @@ function sameValue(left:unknown,right:unknown):boolean {
     const a=obj(left), b=obj(right);
     return Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&sameValue(a[k],b[k]));
 }
-function refMatches(claim:unknown,expected:ReturnType<typeof references>) {
-    const actual=arr(obj(claim).references);
-    // Server adds reference and snak hashes; compare semantic snak values.
-    return actual.some(r=>['P21','P22'].every(p=>{
-        const a=arr(obj(obj(r).snaks)[p]), b=arr(obj(expected?.[0].snaks)[p]);
-        return a.length===1&&b.length===1&&obj(a[0]).snaktype==='value'&&
-            obj(a[0]).property===p&&obj(a[0]).datatype===obj(b[0]).datatype&&
-            sameValue(obj(a[0]).datavalue,obj(b[0]).datavalue);
-    }));
+
+type Addition = {
+    key:string; property:string; target:string; name:string;
+    references:NonNullable<ReturnType<typeof references>>;
+};
+
+function destination(target:RegistryEntity,root:string,endpoints:RegistryEntity[]) {
+    const label=target.label?.trim();
+    // The sandbox and production registry entries can share a label.
+    const ambiguous=endpoints.some(e=>e.id!==target.id&&e.label?.trim().toLowerCase()===label?.toLowerCase());
+    // Never interpolate wikitext, control characters or oversized labels.
+    return !ambiguous && label && /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ().'-]{0,59}$/u.test(label)
+        ? label : new URL(root).hostname;
 }
 
-/** Execute verified forward additions, optionally narrowed by an exact allowlist.
- * Read and write dependencies are deliberately separate; no retries of
- * uncertain edits, no inverse, count, rank, existing-reference or item edits.
- */
+function editSummary(links:Addition[]) {
+    const prefix='Add '+links.length+(links.length===1?' link':' links');
+    const names:string[]=[], counts:string[]=[];
+    for(const [property,via] of [['P55','via statements'],['P79','via wiki pages']]){
+        const targets=links.filter(l=>l.property===property).map(l=>l.name);
+        if(!targets.length)continue;
+        counts.push(targets.length+' '+via);
+        const last=targets.pop()!;
+        names.push(via+' to '+(targets.length?targets.join(', ')+' and ':'')+last);
+    }
+    const summary=prefix+': '+names.join('; ');
+    return Buffer.byteLength(summary)<=220?summary:prefix+': '+counts.join('; ');
+}
+
+function statement({property,target,references}:Addition) {
+    return {type:'statement',rank:'normal',mainsnak:{
+        property,snaktype:'value',datatype:'wikibase-item',
+        datavalue:{type:'wikibase-entityid',value:{'entity-type':'item','numeric-id':Number(target.slice(1)),id:target}},
+    },references};
+}
+
+// Compare the complete delta, not just the number of new statements. The
+// server supplies GUIDs and hashes on new claims; old claims must stay intact.
+function verified(before:RegistryEntity,after:RegistryEntity,links:Addition[]) {
+    const remaining={...after.claims};
+    for(const property of new Set(links.map(l=>l.property))){
+        const previous=arr(before.claims[property]);
+        const current=arr(after.claims[property]).slice();
+        for(const link of links.filter(l=>l.property===property)){
+            const index=current.findIndex(c=>targetId(c,property)===link.target);
+            if(index<0)return false;
+            const claim=obj(current.splice(index,1)[0]);
+            const refs=arr(claim.references);
+            const snaks=obj(obj(refs[0]).snaks);
+            if(claim.type!=='statement'||claim.rank!=='normal'||claim.qualifiers||
+                refs.length!==1||Object.keys(snaks).length!==2)return false;
+            for(const p of ['P21','P22'] as const){
+                const actual=arr(snaks[p]);
+                const expected=link.references[0].snaks[p][0];
+                const snak=obj(actual[0]);
+                if(actual.length!==1||snak.snaktype!=='value'||snak.property!==p||
+                    snak.datatype!==expected.datatype||!sameValue(snak.datavalue,expected.datavalue))return false;
+            }
+        }
+        if(!sameValue(previous,current))return false;
+        if(Object.hasOwn(before.claims,property))remaining[property]=current;
+        else delete remaining[property];
+    }
+    return sameValue(before.claims,remaining);
+}
+
+async function checkExisting(from:RegistryEntity,property:string,world:World[],deps:ForwardLinkDependencies){
+    const raw=from.claims[property]??[];
+    if(!Array.isArray(raw)||raw.some(c=>!targetId(c,property))){
+        return {existing:new Set<string>(),reason:'Malformed existing relationship claims'};
+    }
+    const existing=new Set(raw.map(c=>targetId(c,property)!));
+    const direct=new Set(existing);
+    const known=new Set(world.filter(e=>positive(e.lastrevid)).map(e=>e.id));
+    const unknown=[...existing].filter(id=>!known.has(id));
+    if(unknown.length){
+        const redirects=await deps.redirects?.(unknown,world);
+        for(const id of unknown){
+            const canonical=redirects?.get(id);
+            if(canonical&&known.has(canonical))existing.add(canonical);
+        }
+        if(unknown.some(id=>!redirects?.has(id)||!known.has(redirects.get(id)!))){
+            return {existing,direct,reason:'Unresolved legacy relationship target'};
+        }
+    }
+    return {existing,direct};
+}
+
+/** One guarded edit per source. A failed confirmation stops the run: the
+ * server might already have saved the entire batch. Never replay it. */
 export async function applyForwardLinkPlans(report:ForwardLinkReport,allowlist:string[],deps:ForwardLinkDependencies) {
-    // Only the current, completed scan supplies automatic candidates. The
-    // five-key limit applies to manual selection, not to the scan results.
     if(!validForwardKeys(report.eligibleAllowlistKeys))throw Error('Invalid eligible forward additions');
     const eligible=new Set(report.eligibleAllowlistKeys);
     const keys=Array.isArray(allowlist)&&allowlist.length===0?report.eligibleAllowlistKeys:parseForwardAllowlist(allowlist);
     if(report.schema.dataProperty!=='P55'||report.schema.communityProperty!=='P79')throw Error('Unconfirmed relationship schema');
-    const rows:ResultRow[]=[];
+    const results=new Map<string,ResultRow>();
     const confirmed=new Map<string,{original:number;revision:number}>();
-    let attempted=0,stopped=false;
-    for(const key of keys) {
-        const [source,property,target]=key.split(':');
-        const matching=report.proposals.filter(p=>p.source===source&&p.target===target);
-        const p=matching.length===1?matching[0]:undefined;
-        const direction=property==='P55'?p?.forward.data:p?.forward.community;
-        const held=(reason:string)=>rows.push({key,action:'held',reason});
-        if(!eligible.has(key)){
-            held('Not eligible after full source scan and planning');continue;
-        }
-        const mode=property==='P55'?report.options.dataLinks:report.options.communityLinks;
-        if(!p||!mode||!direction||direction.item!==source||direction.property!==property||
-            direction.target!==target||direction.action!=='add-claim'||!positive(direction.baseRevision)||!positive(p.targetRevision)) {
-            held('Not an approved positive forward addition in this report');continue;
-        }
-        const refs=references(p,property);
-        if(!refs){held('No safe source evidence reference');continue;}
-        let baseRevision=direction.baseRevision,targetRevision=p.targetRevision;
-        if(confirmed.get(source)?.original===baseRevision)baseRevision=confirmed.get(source)!.revision;
-        if(confirmed.get(target)?.original===targetRevision)targetRevision=confirmed.get(target)!.revision;
-        try {
+    const groups=new Map<string,string[]>();
+    for(const key of keys){
+        const [source]=key.split(':');
+        if(!groups.has(source))groups.set(source,[]);
+        groups.get(source)!.push(key);
+    }
+    let attempted=0,attemptedEdits=0,stopped=false;
+    for(const [source,group] of groups){
+        const candidates=group.flatMap(key=>{
+            const [,property,target]=key.split(':');
+            const held=(reason:string)=>{results.set(key,{key,action:'held',reason});return [];};
+            if(!eligible.has(key))return held('Not eligible after full source scan and planning');
+            const matching=report.proposals.filter(p=>p.source===source&&p.target===target);
+            const p=matching.length===1?matching[0]:undefined;
+            const direction=property==='P55'?p?.forward.data:p?.forward.community;
+            const mode=property==='P55'?report.options.dataLinks:report.options.communityLinks;
+            if(!p||!mode||!direction||direction.item!==source||direction.property!==property||
+                direction.target!==target||direction.action!=='add-claim'||!positive(direction.baseRevision)||!positive(p.targetRevision)){
+                return held('Not an approved positive forward addition in this report');
+            }
+            const refs=references(p,property);
+            if(!refs)return held('No safe source evidence reference');
+            const prior=confirmed.get(target);
+            const targetRevision=prior?.original===p.targetRevision?prior.revision:p.targetRevision;
+            return [{key,property,target,p,refs,baseRevision:direction.baseRevision,targetRevision}];
+        });
+        if(!candidates.length)continue;
+        try{
             const world=await deps.registry();
-            const sites=registrySites(world).online;
-            const s=sites.find(e=>e.id===source), t=sites.find(e=>e.id===target);
-            if(s?.baseUrl!==p.sourceRoot||t?.baseUrl!==p.targetRoot||s?.lastrevid!==baseRevision||t?.lastrevid!==targetRevision) {
-                held('Registry identity or revision changed');continue;
-            }
-            const endpoints=await deps.claims([source,target]);
-            const from=endpoints.find(e=>e.id===source), to=endpoints.find(e=>e.id===target);
-            if(endpoints.length!==2||!from||!to||from.lastrevid!==baseRevision||to.lastrevid!==targetRevision||
-                !from.claims||!to.claims) {
-                held('Endpoint changed or unavailable');continue;
-            }
-            // Check exact source identity again on the full fresh endpoint
-            // responses (not merely the IDs/revisions supplied by registry).
-            const merged=world.map(e=>e.id===source?{...e,claims:from.claims as World['claims']}:
-                e.id===target?{...e,claims:to.claims as World['claims']}:e);
-            const checked=registrySites(merged).online;
-            if(checked.find(e=>e.id===source)?.baseUrl!==p.sourceRoot||checked.find(e=>e.id===target)?.baseUrl!==p.targetRoot) {
-                held('Endpoint identity no longer verified');continue;
-            }
-            const raw=from.claims[property]??[];
-            if(!Array.isArray(raw)||raw.some(c=>!targetId(c,property))){held('Malformed existing relationship claims');continue;}
-            const existing=raw.map(c=>targetId(c,property)!);
-            if(existing.includes(target)){rows.push({key,action:'already-exists'});continue;}
-            const known=new Set(world.filter(e=>positive(e.lastrevid)).map(e=>e.id));
-            const unknown=[...new Set(existing.filter(id=>!known.has(id)))];
-            if(unknown.length){
-                const redirects=await deps.redirects?.(unknown,world);
-                if(unknown.some(id=>redirects?.get(id)===target)){rows.push({key,action:'already-exists',reason:'Existing via redirect'});continue;}
-                if(unknown.some(id=>!redirects?.has(id)||!known.has(redirects.get(id)!))){
-                    held('Unresolved legacy relationship target');continue;
+            const sites=new Map(registrySites(world).online.map(s=>[s.id,s]));
+            const ready=candidates.filter(({key,target,p,baseRevision,targetRevision})=>{
+                const s=sites.get(source),t=sites.get(target);
+                if(s&&t&&s.baseUrl===p.sourceRoot&&t.baseUrl===p.targetRoot&&
+                    s.lastrevid===baseRevision&&t.lastrevid===targetRevision)return true;
+                results.set(key,{key,action:'held',reason:'Registry identity or revision changed'});
+                return false;
+            });
+            if(!ready.length)continue;
+            const ids=[source,...new Set(ready.map(c=>c.target))];
+            const fresh=await deps.claims(ids);
+            const endpoints=new Map(fresh.map(e=>[e.id,e]));
+            if(fresh.length!==endpoints.size||fresh.some(e=>!ids.includes(e.id)))throw Error('Unexpected endpoints');
+            const merged=world.map(e=>({...e,claims:(endpoints.get(e.id)?.claims??e.claims) as World['claims']}));
+            const checked=new Map(registrySites(merged).online.map(s=>[s.id,s.baseUrl]));
+            const from=endpoints.get(source);
+            const checks=new Map<string,Awaited<ReturnType<typeof checkExisting>>>();
+            const links:Addition[]=[];
+            for(const {key,property,target,p,refs,baseRevision,targetRevision} of ready){
+                const to=endpoints.get(target);
+                if(!from?.claims||!to?.claims||from.lastrevid!==baseRevision||to.lastrevid!==targetRevision){
+                    results.set(key,{key,action:'held',reason:'Endpoint changed or unavailable'});continue;
                 }
+                if(checked.get(source)!==p.sourceRoot||checked.get(target)!==p.targetRoot){
+                    results.set(key,{key,action:'held',reason:'Endpoint identity no longer verified'});continue;
+                }
+                if(!checks.has(property))checks.set(property,await checkExisting(from,property,world,deps));
+                const check=checks.get(property)!;
+                if(check.existing.has(target)){
+                    results.set(key,{key,action:'already-exists',...(!check.direct?.has(target)&&{reason:'Existing via redirect'})});continue;
+                }
+                if(check.reason){results.set(key,{key,action:'held',reason:check.reason});continue;}
+                links.push({key,property,target,references:refs,name:destination(to,p.targetRoot!,fresh)});
             }
-            const statement={type:'statement',rank:'normal',mainsnak:{
-                property,snaktype:'value',datatype:'wikibase-item',
-                datavalue:{type:'wikibase-entityid',value:{'entity-type':'item','numeric-id':Number(target.slice(1)),id:target}},
-            },references:refs};
-            attempted++;
-            const revision=await deps.edit({id:source,rawMode:true,baserevid:baseRevision,claims:[statement]},
-                'Add verified '+(property==='P55'?'statement':'wiki-page')+' link between Wikibases');
-            if(!positive(revision)||revision<=baseRevision)throw Error('Unconfirmed write; check item history before retrying');
+            if(!links.length||!from)continue;
+            attempted+=links.length;
+            attemptedEdits++;
+            const revision=await deps.edit({id:source,rawMode:true,baserevid:from.lastrevid,claims:links.map(statement)},editSummary(links));
+            if(!positive(revision)||revision<=from.lastrevid)throw Error('Unconfirmed write; check item history before retrying');
             const result=await deps.claims([source]);
             const after=result.length===1?result[0]:undefined;
-            const additions=arr(after?.claims[property]).filter(c=>targetId(c,property)===target);
-            // Verify exactly one appended claim, references and all previous
-            // claims unchanged. Unexpected concurrent changes also stop.
-            const original=Object.entries(from.claims);
-            const preserved=original.every(([prop,claims])=>prop===property?
-                arr(claims).every(c=>arr(after?.claims[prop]).some(n=>sameValue(c,n))):
-                sameValue(claims,after?.claims[prop]));
-            if(!after||after.id!==source||after.lastrevid!==revision||additions.length!==1||
-                obj(additions[0]).rank!=='normal'||!refMatches(additions[0],refs)||
-                arr(after.claims[property]).length!==raw.length+1||!preserved||
-                Object.keys(after.claims).some(prop=>prop!==property&&!Object.hasOwn(from.claims,prop))) {
+            if(!after||after.id!==source||after.lastrevid!==revision||!verified(from,after,links)){
                 throw Error('Unconfirmed write; check item history before retrying');
             }
-            confirmed.set(source,{original:confirmed.get(source)?.original??direction.baseRevision,revision});
-            rows.push({key,action:'written',revision});
-        } catch(error) {
-            rows.push({key,action:'failed',reason:'Stopped; inspect registry and item history before retrying',diagnostic:describeWriteError(error)});
+            confirmed.set(source,{original:from.lastrevid,revision});
+            for(const {key} of links)results.set(key,{key,action:'written',revision});
+        }catch(error){
+            for(const key of group)if(!results.has(key)){
+                results.set(key,{key,action:'failed',reason:'Stopped; inspect registry and item history before retrying',diagnostic:describeWriteError(error)});
+            }
             stopped=true;break;
         }
-        if(rows.at(-1)?.action==='written') await deps.pause?.();
+        await deps.pause?.();
     }
-    return {rows,attempted,written:rows.filter(r=>r.action==='written').length,
+    const rows=keys.flatMap(key=>results.get(key)??[]);
+    return {rows,attemptedEdits,verifiedEdits:confirmed.size,attempted,written:rows.filter(r=>r.action==='written').length,
         held:rows.filter(r=>r.action==='held'||r.action==='already-exists').length,
         failed:rows.filter(r=>r.action==='failed').length,unprocessed:keys.length-rows.length,stopped};
 }
