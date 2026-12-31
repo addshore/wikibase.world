@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { auditWikiLinks, type LinkSite } from '../src/rewrite/link-audit.js';
+
+const A='https://source.example',B='https://target.example';
+function site(id:string,baseUrl:string):LinkSite{
+    return {id,baseUrl,siteinfo:{query:{general:{server:baseUrl,scriptpath:'/w',articlepath:'/wiki/$1','wikibase-conceptbaseuri':baseUrl+'/entity/'},namespaces:{
+        '0':{id:0,name:'',defaultcontentmodel:'wikitext'},'120':{id:120,name:'Item',defaultcontentmodel:'wikibase-item'},
+        '122':{id:122,name:'Property',defaultcontentmodel:'wikibase-property'},
+    }}},entities:{}};
+}
+function snak(property:string,datatype:string,value:unknown){return {property,datatype,snaktype:'value',datavalue:{value}};}
+function statement(property:string,datatype:string,value:unknown,id='s1',extra={}){return {id,rank:'normal',mainsnak:snak(property,datatype,value),...extra};}
+function entity(id:string,claims:Record<string,unknown>,datatype?:string){return {id,type:id.startsWith('P')?'property':'item',ns:id.startsWith('P')?122:120,title:(id.startsWith('P')?'Property:':'Item:')+id,pageid:Number(id.slice(1))+100,lastrevid:5,claims,...(datatype&&{datatype})};}
+const itemValue=(id:string)=>({id,'entity-type':id.startsWith('P')?'property':'item','numeric-id':Number(id.slice(1))});
+function example(){const a=site('A',A),b=site('B',B);b.entities!.Q7=entity('Q7',{});return {a,b};}
+test('distinguishes ordinary page entity and nonentity links, direct mainsnak, qualifier/reference and rendered corroboration',()=>{
+    const {a,b}=example();
+    a.entities!.Q1=entity('Q1',{P1:[statement('P1','url',B+'/entity/Q7','guid',{qualifiers:{P2:[snak('P2','url',B+'/entity/Q7')]},references:[{snaks:{P2:[snak('P2','url',B+'/wiki/Help:Data')]}}]})],P3:[statement('P3','wikibase-item',itemValue('Q7'))]});
+    a.rendered=[{title:'Item:Q1',ns:120,pageid:101,url:B+'/entity/Q7'},
+        {title:'Main Page',ns:0,pageid:1,url:B+'/wiki/Item:Q7'},{title:'Main Page',ns:0,pageid:1,url:B+'/wiki/Help:Data'},
+        {title:'Item:Q99',ns:120,pageid:199,url:B+'/entity/Q7'}];
+    const r=auditWikiLinks({sites:[a,b]});
+    const direct=r.links.find(x=>x.source.entity==='Q1'&&x.url.endsWith('/entity/Q7'))!;
+    assert.equal(direct.target.existence,'captured');
+    assert.deepEqual(direct.evidence.map(e=>[e.method,e.slot]),[['url-statement','main'],['url-statement','qualifier'],['rendered-corroboration',undefined]]);
+    assert.ok(r.links.some(x=>x.evidence.some(e=>e.slot==='reference')&&x.target.kind==='page'));
+    assert.ok(r.links.some(x=>x.source.title==='Main Page'&&x.target.kind==='entity-page'&&x.evidence[0].method==='ordinary-page-link'));
+    assert.ok(r.links.some(x=>x.source.title==='Main Page'&&x.target.kind==='page'));
+    assert.ok(r.links.some(x=>x.source.title==='Item:Q99'&&x.evidence[0].method==='entity-rendered-link'));
+    assert.equal(r.links.filter(x=>x.source.entity==='Q1'&&x.url.endsWith('/entity/Q7')).length,1);
+    assert.ok(!r.links.some(x=>x.evidence.some(e=>e.property==='P3')));
+});
+test('uses actual formatter value once; retains alternate paths and unused declarations separately',()=>{
+    const {a,b}=example();
+    a.manifest={api:{action:A+'/w/api.php'},equiv_entities:{'wikidata.org':{properties:{P1630:'P15'}}}};
+    a.entities!.P5=entity('P5',{P15:[statement('P15','string',B+'/entity/$1'),statement('P15','string',B+'/wiki/Item:$1'),statement('P15','string',B+'/wiki/NotAnEntity:$1'),statement('P15','string','invalid-S1')]},'external-id');
+    a.entities!.P6=entity('P6',{P15:[statement('P15','string',B+'/entity/$1')]},'string');
+    a.entities!.Q1=entity('Q1',{P5:[statement('P5','external-id','Q7')]});
+    const r=auditWikiLinks({sites:[a,b]});
+    assert.equal(r.links.length,1);
+    assert.equal(r.links[0].target.entity,'Q7');
+    assert.equal(r.links[0].evidence[0].alternatives?.length,3);
+    assert.equal(r.links[0].evidence[0].method,'formatter-derived');
+    assert.equal(r.summary.declaredUnusedInCapture,1);
+    assert.ok(r.reviews.some(x=>x.reason.includes('malformed')));
+});
+test('explicit formatter or target declaration can map actual item/property values, never standalone local IDs',()=>{
+    const {a,b}=example();
+    a.formatterRoles=[{property:'P15',evidence:'explicit sampled formatter role'}];
+    a.targetRoles=[{property:'P16',evidence:'explicit target site role'}];
+    a.entities!.P5=entity('P5',{P15:[statement('P15','string',B+'/entity/$1')]},'wikibase-item');
+    a.entities!.P6=entity('P6',{P16:[statement('P16','url',B)]},'wikibase-property');
+    a.entities!.Q1=entity('Q1',{P5:[statement('P5','wikibase-item',itemValue('Q7'))],P6:[statement('P6','wikibase-property',itemValue('P8'))],P7:[statement('P7','wikibase-item',itemValue('Q7'))]});
+    const r=auditWikiLinks({sites:[a,b]});
+    assert.deepEqual(r.links.map(x=>[x.target.entity,x.evidence[0].method]),[['Q7','formatter-derived'],['P8','target-declaration-derived']]);
+});
+test('actual formatter conflicts are review-only and placeholders in hostname are unsafe',()=>{
+    const {a,b}=example(),c=site('C','https://other.example');
+    a.formatterRoles=[{property:'P15',evidence:'explicit formatter'}];
+    a.entities!.P5=entity('P5',{P15:[statement('P15','string',B+'/entity/$1'),statement('P15','string',c.baseUrl+'/entity/$1')]},'external-id');
+    a.entities!.P6=entity('P6',{P15:[statement('P15','string','https://$1.example/entity/Q7')]},'string');
+    a.entities!.Q1=entity('Q1',{P5:[statement('P5','external-id','Q7')],P6:[statement('P6','string','target')]});
+    const r=auditWikiLinks({sites:[a,b,c]});
+    assert.equal(r.links.length,0);
+    assert.ok(r.reviews.some(x=>x.reason.includes('ambiguous formatter target')));
+    assert.ok(r.reviews.some(x=>x.reason.includes('malformed or unsafe')));
+});
+test('matches full installation path, rejects wrong/ambiguous roots and marks uncaptured or missing targets',()=>{
+    const {a,b}=example();
+    b.entities!.Q8={id:'Q8',missing:''};
+    const nested=site('N',B+'/nested');nested.siteinfo={query:{general:{server:B,articlepath:'/nested/wiki/$1','wikibase-conceptbaseuri':B+'/nested/entity/'},namespaces:{120:{id:120,name:'Item',defaultcontentmodel:'wikibase-item'}}}};
+    const unknown={id:'U',baseUrl:'https://unverified.example'};
+    a.entities!.Q1=entity('Q1',{P1:[
+        statement('P1','url',B+'/entity/Q7'),statement('P1','url',B+'/entity/Q8'),statement('P1','url',B+'/nested/entity/Q9'),
+        statement('P1','url','https://unverified.example/entity/Q1'),statement('P1','url',B+'/nested/%2e%2e/entity/Q7'),
+        statement('P1','url','https://target.example.evil/entity/Q7'),
+    ]});
+    const r=auditWikiLinks({sites:[a,b,nested,unknown]});
+    assert.ok(r.links.some(x=>x.target.site==='N'&&x.target.entity==='Q9'));
+    assert.ok(r.links.some(x=>x.target.existence==='missing-captured'&&x.targetEvidence==='missing-entity'));
+    assert.ok(r.links.some(x=>x.target.kind==='entity-shaped-candidate'&&x.target.site==='U'));
+    assert.ok(r.links.some(x=>x.target.kind==='invalid'));
+    assert.ok(r.links.some(x=>x.target.kind==='external'&&x.url.includes('.evil')));
+    const duplicate=site('duplicate',B);
+    assert.ok(auditWikiLinks({sites:[a,b,duplicate]}).links.some(x=>x.target.kind==='ambiguous'));
+});
+test('non-entity literal URL mentions and historical/non-value evidence are not current mainsnak links',()=>{
+    const {a,b}=example();
+    a.entities!.Q1=entity('Q1',{P1:[statement('P1','string','See '+B+'/entity/Q7')],P2:[statement('P2','url',B+'/wiki/Item:Q7','s2',{rank:'deprecated'})],P3:[{rank:'normal',mainsnak:{property:'P3',datatype:'url',snaktype:'novalue'}}]});
+    const r=auditWikiLinks({sites:[a,b]});
+    assert.equal(r.links.length,2);
+    assert.ok(r.links.every(x=>x.structuralEvidence==='other-claim-context'));
+    assert.ok(r.links.some(x=>x.evidence[0].method==='literal-url-mention'));
+});
+test('compact reproducible real capture demonstrates the requested distinctions',()=>{
+    const r=auditWikiLinks(JSON.parse(readFileSync(new URL('../examples/link-audit-sample.json',import.meta.url),'utf8')));
+    const direct=r.links.find(x=>x.sourceSite==='Q309'&&x.source.entity==='Q132118'&&x.target.entity==='Q2426')!;
+    assert.equal(direct.target.existence,'captured');
+    assert.ok(direct.evidence.some(e=>e.method==='rendered-corroboration'));
+    const formatter=r.links.filter(x=>x.sourceSite==='Q324'&&x.source.entity==='Q2426'&&x.evidence.some(e=>e.property==='P273'&&e.method==='formatter-derived'));
+    assert.equal(formatter.length,1);
+    assert.equal(formatter[0].target.entity,'Q125914662');
+    assert.equal(formatter[0].evidence.find(e=>e.property==='P273')?.alternatives?.length,3);
+    assert.ok(r.links.some(x=>x.sourceSite==='Q3'&&x.target.site==='Q2'&&x.target.kind==='page'&&x.evidence.some(e=>e.property==='P46')));
+    assert.ok(r.links.some(x=>x.sourceSite==='Q3'&&x.target.entity==='P642'&&x.target.existence==='missing-captured'));
+    const ordinary=r.links.filter(x=>x.sourceSite==='Q1220'&&x.source.title==='Main Page'&&x.target.site==='Q1');
+    assert.equal(ordinary.filter(x=>x.target.kind==='entity-page').length,5);
+    assert.equal(ordinary.filter(x=>x.target.kind==='page').length,5);
+});
+
+test('data and community selections use separate strict support and exact typed exclusions',async()=>{
+    const {selectLinkCandidates}=await import('../src/rewrite/link-candidates.js');
+    const {a,b}=example();
+    a.entities!.Q1=entity('Q1',{P1:[
+        statement('P1','url',B+'/entity/Q7','known'),
+        statement('P1','url',B+'/entity/Q99','unchecked'),
+        statement('P1','url',B+'/wiki/Help:Data','nonentity'),
+    ],P2:[statement('P2','string','Mention '+B+'/entity/Q7','mention')],
+    P3:[statement('P3','string','reference','ref',{references:[{snaks:{P4:[snak('P4','url',B+'/entity/Q7')]}}]})]});
+    a.rendered=[{title:'Main Page',ns:0,pageid:1,url:B+'/wiki/Help:Data'}, {title:'Item:Q1',ns:120,pageid:101,url:B+'/entity/Q7'}];
+    const audit=auditWikiLinks({sites:[a,b]});
+    const both=selectLinkCandidates(audit,{dataLinks:true,communityLinks:true});
+    assert.deepEqual(both.available,{data:1,community:1});
+    assert.deepEqual(both.included,{data:1,community:1});
+    const data=both.candidates.find(c=>c.type==='data')!;
+    const community=both.candidates.find(c=>c.type==='community')!;
+    assert.equal(data.support.length,1);
+    assert.deepEqual(data.support[0].statements.map(s=>s.statement),['known']);
+    assert.equal(community.support.length,1);
+    assert.deepEqual(community.support[0].methods,['ordinary-page-link']);
+    assert.ok(both.nonPromotedEvidence['literal-url-mention:main']);
+    assert.ok(both.nonPromotedEvidence['url-statement:reference']);
+    assert.ok(both.reviewOnlyReasons['data-target-entity-not-verified']);
+    assert.deepEqual(selectLinkCandidates(audit,{dataLinks:true,communityLinks:false}).included,{data:1,community:0});
+    assert.deepEqual(selectLinkCandidates(audit,{dataLinks:false,communityLinks:true}).included,{data:0,community:1});
+    const filtered=selectLinkCandidates(audit,{dataLinks:true,communityLinks:true,exclusions:[{type:'community',target:'B',reason:'specific target only'}]});
+    assert.deepEqual(filtered.included,{data:1,community:0});
+    assert.deepEqual(filtered.excluded,{data:0,community:1});
+    assert.deepEqual(filtered.excludedCandidates[0].reasons,['specific target only']);
+    assert.throws(()=>selectLinkCandidates(audit,{dataLinks:false,communityLinks:false}),/Select data/);
+    assert.throws(()=>selectLinkCandidates(audit,{dataLinks:true,communityLinks:true,exclusions:[{type:'community',target:'*',reason:'blanket'}]}),/exact captured/);
+    assert.throws(()=>selectLinkCandidates(audit,{dataLinks:true,communityLinks:true,exclusions:[{type:'data',reason:'blanket'}]}),/exact source/);
+});
+
+test('actual CLI supports both choices, individual modes, specific exclusion, and rejects no mode/invalid/write',async()=>{
+    const {spawnSync}=await import('node:child_process');
+    const args=['--import','tsx','src/rewrite/cli/audit-links.ts','--input=examples/link-audit-sample.json'];
+    const run=(flags:string[])=>spawnSync(process.execPath,[...args,...flags],{encoding:'utf8',maxBuffer:2_000_000});
+    const base=run([]);assert.equal(base.status,0,base.stderr);
+    const both=JSON.parse(base.stdout).selection;
+    assert.ok(both.included.data>0&&both.included.community>0);
+    for(const [flags,key] of [[['--data-links=true','--community-links=false'],'community'],[['--data-links=false','--community-links=true'],'data']] as const){
+        const r=run([...flags]);assert.equal(r.status,0,r.stderr);
+        const selection=JSON.parse(r.stdout).selection;
+        assert.equal(selection.included[key],0);
+        assert.equal(selection.disabled[key],both.available[key]);
+    }
+    const excluded=run(['--exclusions=examples/link-audit-exclusions.json']);
+    assert.equal(excluded.status,0,excluded.stderr);
+    const selected=JSON.parse(excluded.stdout).selection;
+    assert.equal(selected.included.data,both.included.data);
+    assert.ok(selected.excluded.community>0);
+    assert.ok(selected.excludedCandidates.every((c:{type:string;target:string})=>c.type==='community'&&c.target==='Q1'));
+    for(const flags of [['--data-links=false','--community-links=false'],['--data-links=yes'],['--community-links=0'],['--write'],['--data-links=true','--data-links=false']]){
+        const failure=run(flags);
+        assert.notEqual(failure.status,0,flags.join(' '));
+        assert.equal(failure.stdout,'');
+    }
+});
+
+test('stock cluster is provisional, same-page only, ordinary links only, and keeps unrelated content',async()=>{
+    const {selectLinkCandidates}=await import('../src/rewrite/link-candidates.js');
+    const r=JSON.parse(readFileSync(new URL('../examples/link-audit-sample.json',import.meta.url),'utf8'));
+    const a=r.sites.find((x:LinkSite)=>x.id==='Q1220') as LinkSite;
+    const wd=r.sites.find((x:LinkSite)=>x.id==='Q1') as LinkSite;
+    const start=a.rendered!.filter(x=>x.url.startsWith('https://www.wikidata.org/'));
+    assert.equal(start.length,10);
+    const genuine={title:start[0].title,ns:start[0].ns,pageid:start[0].pageid,url:'https://www.wikidata.org/wiki/Q42'};
+    a.rendered=[...start,genuine];
+    const scan=()=>auditWikiLinks({sites:[a,wd]});
+    const opts={dataLinks:true,communityLinks:true};
+    let audit=scan(),sel=selectLinkCandidates(audit,opts);
+    assert.equal(sel.starterFilter.provisionalPages,1);
+    assert.equal(sel.starterFilter.suppressedSupportRows,10);
+    assert.equal(sel.rawAvailable.community,1);
+    assert.equal(sel.included.community,1);
+    assert.equal(sel.candidates.find(x=>x.type==='community')!.support.length,1);
+    assert.ok(audit.links.some(x=>x.url.endsWith('/Q7186')));
+    // The same five IDs scattered between pages are not a cluster.
+    a.rendered=[...start.map((x,i)=>i===0?{...x,title:'Different page',pageid:999}:x)];
+    sel=selectLinkCandidates(scan(),opts);
+    assert.equal(sel.starterFilter.suppressedSupportRows,0);
+    // Partial set: no suppression, even help by default.
+    a.rendered=start.slice(1);
+    sel=selectLinkCandidates(scan(),opts);
+    assert.equal(sel.starterFilter.suppressedSupportRows,0);
+    // Opt-in broader rule inspects MyLanguage destination and locale path,
+    // not the wrapper: an ordinary Special:MyLanguage/Q42 is retained.
+    a.rendered=[{...genuine,url:'https://www.wikidata.org/wiki/Special:MyLanguage/Help:Item/de'},
+        {...genuine,url:'https://www.wikidata.org/wiki/Wikidata:Glossary#other'},
+        {...genuine,url:'https://www.wikidata.org/wiki/Special:MyLanguage/Q42'}];
+    sel=selectLinkCandidates(scan(),{...opts,ignoreWikidataHelp:true});
+    assert.equal(sel.starterFilter.suppressedSupportRows,2);
+    assert.equal(sel.candidates.find(x=>x.type==='community')!.support.length,1);
+    // Non-Wikidata Help is never suppressed by the rule.
+    const b=site('B',B);a.rendered=[{...genuine,url:B+'/wiki/Help:Data'}];
+    sel=selectLinkCandidates(auditWikiLinks({sites:[a,b]}),{...opts,ignoreWikidataHelp:true});
+    assert.equal(sel.included.community,1);assert.equal(sel.starterFilter.suppressedSupportRows,0);
+    a.rendered=start;sel=selectLinkCandidates(scan(),{dataLinks:true,communityLinks:false});
+    assert.equal(sel.included.community,0);assert.equal(sel.starterFilter.suppressedSupportRows,10);
+});

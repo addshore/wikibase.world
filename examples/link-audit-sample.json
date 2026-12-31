@@ -1,0 +1,1453 @@
+{
+  "sites": [
+    {
+      "id": "Q3",
+      "baseUrl": "https://wikibase.world",
+      "entities": {
+        "Q339": {
+          "id": "Q339",
+          "type": "item",
+          "pageid": 722,
+          "ns": 120,
+          "title": "Item:Q339",
+          "lastrevid": 75374,
+          "claims": {
+            "P36": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P36",
+                  "hash": "53d53ae3f2a5909120e449b24fd3e90a035a0006",
+                  "datavalue": {
+                    "value": "Q124314549",
+                    "type": "string"
+                  },
+                  "datatype": "external-id"
+                },
+                "type": "statement",
+                "id": "Q339$cf49f599-4945-3993-489c-7a8f7cc6ddf2",
+                "rank": "normal",
+                "references": [
+                  {
+                    "hash": "d84b4931c5ea4ad892f41598933d0ba69ec14017",
+                    "snaks": {
+                      "P22": [
+                        {
+                          "snaktype": "value",
+                          "property": "P22",
+                          "hash": "e6590af361be678834b434ef9ee5f80cf7cdce5a",
+                          "datavalue": {
+                            "value": {
+                              "time": "+2024-02-11T00:00:00Z",
+                              "timezone": 0,
+                              "before": 0,
+                              "after": 0,
+                              "precision": 11,
+                              "calendarmodel": "http://www.wikidata.org/entity/Q1985727"
+                            },
+                            "type": "time"
+                          },
+                          "datatype": "time"
+                        }
+                      ]
+                    },
+                    "snaks-order": [
+                      "P22"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "Q1": {
+          "id": "Q1",
+          "type": "item",
+          "pageid": 4,
+          "ns": 120,
+          "title": "Item:Q1",
+          "lastrevid": 75151,
+          "claims": {
+            "P36": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P36",
+                  "hash": "3ef93a80e1554fcf251789143fe5b06d4fbcc665",
+                  "datavalue": {
+                    "value": "Q2013",
+                    "type": "string"
+                  },
+                  "datatype": "external-id"
+                },
+                "type": "statement",
+                "id": "Q1$7236d243-4f63-18e4-c9f6-e0343f6e0eba",
+                "rank": "normal"
+              }
+            ]
+          }
+        },
+        "Q362": {
+          "id": "Q362",
+          "type": "item",
+          "pageid": 769,
+          "ns": 120,
+          "title": "Item:Q362",
+          "lastrevid": 33882,
+          "claims": {
+            "P46": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P46",
+                  "hash": "8d0cb66c0f06f8f53a953fb665a377069f3fe993",
+                  "datavalue": {
+                    "value": "Wikibase",
+                    "type": "string"
+                  },
+                  "datatype": "string"
+                },
+                "type": "statement",
+                "id": "Q362$da66f4f6-4e31-3d4b-5e6a-a9943f44e605",
+                "rank": "normal"
+              }
+            ]
+          }
+        },
+        "P16": {
+          "id": "P16",
+          "type": "property",
+          "datatype": "string",
+          "pageid": 82,
+          "ns": 122,
+          "title": "Property:P16",
+          "lastrevid": 74281,
+          "claims": {
+            "P36": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P36",
+                  "hash": "b996c55e1d1fa1cbff00f3aee9de463fc8bb8fbb",
+                  "datavalue": {
+                    "value": "P1630",
+                    "type": "string"
+                  },
+                  "datatype": "external-id"
+                },
+                "type": "statement",
+                "id": "P16$c66754e1-401a-0cef-d9a2-6431dda87533",
+                "rank": "normal"
+              }
+            ]
+          }
+        },
+        "P36": {
+          "id": "P36",
+          "type": "property",
+          "datatype": "external-id",
+          "pageid": 343,
+          "ns": 122,
+          "title": "Property:P36",
+          "lastrevid": 34145,
+          "claims": {
+            "P16": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P16",
+                  "hash": "d90f187a1c719cccbd51bce5b744a6dd550702f1",
+                  "datavalue": {
+                    "value": "http://www.wikidata.org/entity/$1",
+                    "type": "string"
+                  },
+                  "datatype": "string"
+                },
+                "type": "statement",
+                "id": "P36$8db47b3d-489d-7e4c-bce1-b64e7fcfd7ef",
+                "rank": "normal"
+              }
+            ]
+          }
+        },
+        "P44": {
+          "id": "P44",
+          "type": "property",
+          "datatype": "wikibase-property",
+          "pageid": 764,
+          "ns": 122,
+          "title": "Property:P44",
+          "lastrevid": 59182,
+          "claims": {
+            "P16": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P16",
+                  "hash": "2bee161e3373cc833b230ff99295b589afcb9205",
+                  "datavalue": {
+                    "value": "https://wikiindex.org/S1",
+                    "type": "string"
+                  },
+                  "datatype": "string"
+                },
+                "type": "statement",
+                "id": "P44$59de76f3-4c94-fea3-d819-5e0bf6abac20",
+                "rank": "normal"
+              }
+            ]
+          }
+        },
+        "P46": {
+          "id": "P46",
+          "type": "property",
+          "datatype": "string",
+          "pageid": 768,
+          "ns": 122,
+          "title": "Property:P46",
+          "lastrevid": 74295,
+          "claims": {
+            "P16": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P16",
+                  "hash": "e9c55c6b6cfd77117b7d354dff4d7f3521693671",
+                  "datavalue": {
+                    "value": "https://commons.wikimedia.org/wiki/Category:$1",
+                    "type": "string"
+                  },
+                  "datatype": "string"
+                },
+                "type": "statement",
+                "id": "P46$80c99eed-44fb-8926-fea6-30095b50fc66",
+                "rank": "normal"
+              }
+            ]
+          }
+        },
+        "P30": {
+          "id": "P30",
+          "type": "property",
+          "datatype": "wikibase-item",
+          "pageid": 191,
+          "ns": 122,
+          "title": "Property:P30",
+          "lastrevid": 74289,
+          "claims": {
+            "P36": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P36",
+                  "hash": "d49ac956078c8b46cb2d8cb9fd749ad4d38cf554",
+                  "datavalue": {
+                    "value": "P642",
+                    "type": "string"
+                  },
+                  "datatype": "external-id"
+                },
+                "type": "statement",
+                "id": "P30$a61292d2-4ed2-b81c-795c-0cebabb231e3",
+                "rank": "normal"
+              }
+            ]
+          }
+        }
+      },
+      "formatterRoles": [
+        {
+          "property": "P16",
+          "evidence": "World P16 formatter URL property has P36 (Wikidata entity identifier) P1630 in allprops22.json"
+        }
+      ],
+      "captureNotes": [
+        "Selected unchanged entity snaks / reduced siteinfo fields from public captures on 2026-12-31; partial demonstration only."
+      ],
+      "siteinfo": {
+        "query": {
+          "general": {
+            "server": "https://wikibase.world",
+            "articlepath": "/wiki/$1",
+            "wikibase-conceptbaseuri": "https://wikibase.world/entity/",
+            "scriptpath": "/w"
+          },
+          "namespaces": {
+            "0": {
+              "id": 0,
+              "name": ""
+            },
+            "120": {
+              "id": 120,
+              "name": "Item",
+              "canonical": "Item",
+              "defaultcontentmodel": "wikibase-item"
+            },
+            "122": {
+              "id": 122,
+              "name": "Property",
+              "canonical": "Property",
+              "defaultcontentmodel": "wikibase-property"
+            },
+            "640": {
+              "id": 640,
+              "name": "EntitySchema",
+              "canonical": "EntitySchema",
+              "defaultcontentmodel": "EntitySchema"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "Q1",
+      "baseUrl": "https://www.wikidata.org",
+      "entities": {
+        "Q125914662": {
+          "id": "Q125914662",
+          "type": "item",
+          "pageid": 120000465,
+          "ns": 0,
+          "title": "Q125914662",
+          "lastrevid": 2153146426,
+          "claims": {}
+        },
+        "Q124314549": {
+          "id": "Q124314549",
+          "type": "item",
+          "pageid": 118490265,
+          "ns": 0,
+          "title": "Q124314549",
+          "lastrevid": 2584759135,
+          "claims": {}
+        },
+        "Q2013": {
+          "id": "Q2013",
+          "type": "item",
+          "pageid": 146,
+          "ns": 0,
+          "title": "Q2013",
+          "lastrevid": 2589898975,
+          "claims": {}
+        },
+        "P642": {
+          "id": "P642",
+          "missing": ""
+        }
+      },
+      "scan": false,
+      "captureNotes": [
+        "Selected unchanged entity snaks / reduced siteinfo fields from public captures on 2026-12-31; partial demonstration only."
+      ],
+      "siteinfo": {
+        "query": {
+          "general": {
+            "server": "//www.wikidata.org",
+            "articlepath": "/wiki/$1",
+            "wikibase-conceptbaseuri": "http://www.wikidata.org/entity/",
+            "scriptpath": "/w"
+          },
+          "namespaces": {
+            "0": {
+              "id": 0,
+              "name": "",
+              "defaultcontentmodel": "wikibase-item"
+            },
+            "120": {
+              "id": 120,
+              "name": "Property",
+              "canonical": "Property",
+              "defaultcontentmodel": "wikibase-property"
+            },
+            "146": {
+              "id": 146,
+              "name": "Lexeme",
+              "canonical": "Lexeme",
+              "defaultcontentmodel": "wikibase-lexeme"
+            },
+            "640": {
+              "id": 640,
+              "name": "EntitySchema",
+              "canonical": "EntitySchema",
+              "defaultcontentmodel": "EntitySchema"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "Q2",
+      "baseUrl": "https://commons.wikimedia.org",
+      "scan": false,
+      "siteinfo": {
+        "query": {
+          "general": {
+            "server": "//commons.wikimedia.org",
+            "articlepath": "/wiki/$1",
+            "wikibase-conceptbaseuri": "https://commons.wikimedia.org/entity/",
+            "scriptpath": "/w"
+          },
+          "namespaces": {
+            "0": {
+              "id": 0,
+              "name": ""
+            }
+          }
+        }
+      },
+      "entities": {},
+      "captureNotes": [
+        "Selected unchanged entity snaks / reduced siteinfo fields from public captures on 2026-12-31; partial demonstration only."
+      ]
+    },
+    {
+      "id": "Q324",
+      "baseUrl": "https://data.r74n.com/",
+      "entities": {
+        "Q2426": {
+          "id": "Q2426",
+          "type": "item",
+          "pageid": 2874,
+          "ns": 120,
+          "title": "Item:Q2426",
+          "lastrevid": 24687,
+          "claims": {
+            "P1": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P1",
+                  "hash": "03439009bac5126892f141e28724e74f5690a69c",
+                  "datavalue": {
+                    "value": {
+                      "entity-type": "item",
+                      "numeric-id": 1645,
+                      "id": "Q1645"
+                    },
+                    "type": "wikibase-entityid"
+                  },
+                  "datatype": "wikibase-item"
+                },
+                "type": "statement",
+                "id": "Q2426$84ea80db-43e4-cdae-56ad-6fcc6756d4ee",
+                "rank": "normal"
+              }
+            ],
+            "P169": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P169",
+                  "hash": "86fe31ea239a7e25d0a882fae0befdac7253c3d3",
+                  "datavalue": {
+                    "value": "https://wikidp.wikibase.cloud/entity/Q132118",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "Q2426$f93d454d-491c-3cb6-bfea-fd318b8f5591",
+                "rank": "normal"
+              },
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P169",
+                  "hash": "3366f45a51c8723eaf89b5c5d1717a4b417fdc2a",
+                  "datavalue": {
+                    "value": "http://www.wikidata.org/entity/Q125914662",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "Q2426$d57e7922-4325-2aea-f68c-3edac224235e",
+                "rank": "normal"
+              }
+            ],
+            "P273": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P273",
+                  "hash": "635ede8ae77a500a3e6c9b38b02814576542e432",
+                  "datavalue": {
+                    "value": "Q125914662",
+                    "type": "string"
+                  },
+                  "datatype": "external-id"
+                },
+                "type": "statement",
+                "qualifiers": {
+                  "P7": [
+                    {
+                      "snaktype": "value",
+                      "property": "P7",
+                      "hash": "b65d2d1bf087819f66046824ab0e7426502da422",
+                      "datavalue": {
+                        "value": {
+                          "time": "+2024-05-13T00:00:00Z",
+                          "timezone": 0,
+                          "before": 0,
+                          "after": 0,
+                          "precision": 11,
+                          "calendarmodel": "http://www.wikidata.org/entity/Q1985727"
+                        },
+                        "type": "time"
+                      },
+                      "datatype": "time"
+                    }
+                  ],
+                  "P14": [
+                    {
+                      "snaktype": "value",
+                      "property": "P14",
+                      "hash": "d13ecc53518b57a17a62b09f92ff0ae741ad1915",
+                      "datavalue": {
+                        "value": "Sandboxels Save File",
+                        "type": "string"
+                      },
+                      "datatype": "string"
+                    }
+                  ]
+                },
+                "qualifiers-order": [
+                  "P7",
+                  "P14"
+                ],
+                "id": "Q2426$18ac0c62-4107-921a-9f7a-d5c7c30d3690",
+                "rank": "normal"
+              }
+            ]
+          }
+        },
+        "P273": {
+          "id": "P273",
+          "type": "property",
+          "datatype": "external-id",
+          "pageid": 4226,
+          "ns": 122,
+          "title": "Property:P273",
+          "lastrevid": 24679,
+          "claims": {
+            "P15": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P15",
+                  "hash": "e1c6202f94bbe32f7575ab9e4d7fe1d39b8672c5",
+                  "datavalue": {
+                    "value": "http://www.wikidata.org/entity/$1",
+                    "type": "string"
+                  },
+                  "datatype": "string"
+                },
+                "type": "statement",
+                "id": "P273$2c908724-43cd-edff-933b-3b2587b6441d",
+                "rank": "normal"
+              },
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P15",
+                  "hash": "86272e69cd9a9d8d06ae85d7de8931d6da75b2fa",
+                  "datavalue": {
+                    "value": "http://www.wikidata.org/wiki/$1",
+                    "type": "string"
+                  },
+                  "datatype": "string"
+                },
+                "type": "statement",
+                "id": "P273$b78663c7-48c7-3f59-b736-a22ba8c3d7d0",
+                "rank": "normal"
+              },
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P15",
+                  "hash": "ad4bb960b2c83d6235af682d3e3c427f9d420702",
+                  "datavalue": {
+                    "value": "http://www.wikidata.org/wiki/Item:$1",
+                    "type": "string"
+                  },
+                  "datatype": "string"
+                },
+                "type": "statement",
+                "id": "P273$69c5f68d-401c-7839-276b-4eab35c8d239",
+                "rank": "normal"
+              }
+            ]
+          }
+        },
+        "P169": {
+          "id": "P169",
+          "type": "property",
+          "datatype": "url",
+          "pageid": 2782,
+          "ns": 122,
+          "title": "Property:P169",
+          "lastrevid": 22358,
+          "claims": {
+            "P169": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P169",
+                  "hash": "2889b16b24cd089c412ef0316911ba47aaaa7fbb",
+                  "datavalue": {
+                    "value": "https://wikibase.world/entity/P4",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P169$c7ae5c50-4096-acba-ed5a-37fc16943020",
+                "rank": "normal"
+              },
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P169",
+                  "hash": "57a777069ff6aa0998de553d0279225184316151",
+                  "datavalue": {
+                    "value": "https://librarybase.org/entity/P1",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P169$62662af0-4d2b-2d81-e5b6-3044baf8f79d",
+                "rank": "normal"
+              },
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P169",
+                  "hash": "ab0e1af9ca6f3c43139ef2dcb5d0dd33e71bb381",
+                  "datavalue": {
+                    "value": "http://www.wikidata.org/entity/P2888",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P169$b7f794c1-4f1c-e606-e54d-37f67de32211",
+                "rank": "normal"
+              },
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P169",
+                  "hash": "a2f996f6ac06bcdb49557fa0a47963feef62cc89",
+                  "datavalue": {
+                    "value": "https://wikidp.wikibase.cloud/entity/P72",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P169$f6bb97b9-49b1-7b60-fcf3-c3dcb5abb5af",
+                "rank": "normal"
+              }
+            ]
+          }
+        },
+        "P15": {
+          "id": "P15",
+          "type": "property",
+          "datatype": "string",
+          "pageid": 24,
+          "ns": 122,
+          "title": "Property:P15",
+          "lastrevid": 13929,
+          "claims": {}
+        }
+      },
+      "manifest": {
+        "api": {
+          "action": "https://data.r74n.com/w/api.php"
+        },
+        "equiv_entities": {
+          "wikidata.org": {
+            "properties": {
+              "P31": "P1",
+              "P279": "P2",
+              "P1630": "P15",
+              "P4354": "P41",
+              "P1963": "P55",
+              "P218": "P88",
+              "P1793": "P177",
+              "P7470": "P179"
+            },
+            "items": {
+              "Q1860": "Q50",
+              "Q106256666": "Q1"
+            }
+          }
+        }
+      },
+      "captureNotes": [
+        "Selected unchanged entity snaks / reduced siteinfo fields from public captures on 2026-12-31; partial demonstration only."
+      ],
+      "siteinfo": {
+        "query": {
+          "general": {
+            "server": "https://data.r74n.com",
+            "articlepath": "/wiki/$1",
+            "wikibase-conceptbaseuri": "https://data.r74n.com/entity/",
+            "scriptpath": "/w"
+          },
+          "namespaces": {
+            "0": {
+              "id": 0,
+              "name": ""
+            },
+            "120": {
+              "id": 120,
+              "name": "Item",
+              "canonical": "Item",
+              "defaultcontentmodel": "wikibase-item"
+            },
+            "122": {
+              "id": 122,
+              "name": "Property",
+              "canonical": "Property",
+              "defaultcontentmodel": "wikibase-property"
+            },
+            "146": {
+              "id": 146,
+              "name": "Lexeme",
+              "canonical": "Lexeme",
+              "defaultcontentmodel": "wikibase-lexeme"
+            },
+            "640": {
+              "id": 640,
+              "name": "EntitySchema",
+              "canonical": "EntitySchema",
+              "defaultcontentmodel": "EntitySchema"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "Q309",
+      "baseUrl": "https://wikidp.wikibase.cloud/",
+      "entities": {
+        "Q132118": {
+          "id": "Q132118",
+          "type": "item",
+          "pageid": 115936,
+          "ns": 120,
+          "title": "Item:Q132118",
+          "lastrevid": 151092,
+          "claims": {
+            "P1": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P1",
+                  "hash": "4fca852915edcd32a484898d3ac6774b7b253272",
+                  "datavalue": {
+                    "value": {
+                      "entity-type": "item",
+                      "numeric-id": 1,
+                      "id": "Q1"
+                    },
+                    "type": "wikibase-entityid"
+                  },
+                  "datatype": "wikibase-item"
+                },
+                "type": "statement",
+                "id": "Q132118$2b0951fc-4dae-4955-a8d6-ab804db81756",
+                "rank": "normal"
+              }
+            ],
+            "P72": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P72",
+                  "hash": "439a9d3189c8940f1031c2f89d9fd29799751792",
+                  "datavalue": {
+                    "value": "https://data.r74n.com/entity/Q2426",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "Q132118$d647bc46-4cb5-1a6e-897a-ea06c5cfc73b",
+                "rank": "normal"
+              }
+            ]
+          }
+        },
+        "P72": {
+          "id": "P72",
+          "type": "property",
+          "datatype": "url",
+          "pageid": 119115,
+          "ns": 122,
+          "title": "Property:P72",
+          "lastrevid": 151099,
+          "claims": {
+            "P72": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P72",
+                  "hash": "1fbc81639f387dd00984a71d378282f5d7d224a2",
+                  "datavalue": {
+                    "value": "http://www.wikidata.org/entity/P2888",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P72$9e19ee55-4243-ca74-9e43-0795e7d8d8ad",
+                "rank": "normal"
+              },
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P72",
+                  "hash": "354bf59c02aeaef956b263626a372456247e10cd",
+                  "datavalue": {
+                    "value": "https://data.r74n.com/entity/P169",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P72$b9cafa73-47b8-e142-bcfb-431bf55e7642",
+                "rank": "normal"
+              },
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P72",
+                  "hash": "58f4806031ba03ee7993425d1a041255039e069c",
+                  "datavalue": {
+                    "value": "https://wikibase.world/entity/P4",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P72$cce8e6ca-47c2-3e7b-f5bc-3a2897b97844",
+                "rank": "normal"
+              },
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P72",
+                  "hash": "ac86440987fe2cf4e90d0a2bf6c0c3d406d6062e",
+                  "datavalue": {
+                    "value": "https://librarybase.org/entity/P1",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P72$24809dc8-47c0-e9d2-3a32-146c038e4203",
+                "rank": "normal"
+              }
+            ]
+          }
+        }
+      },
+      "manifest": {
+        "api": {
+          "action": "https://wikidp.wikibase.cloud/w/api.php"
+        },
+        "equiv_entities": {}
+      },
+      "rendered": [
+        {
+          "pageid": 119115,
+          "ns": 122,
+          "title": "Property:P72",
+          "url": "https://other.wikibase.cloud/entity/P1",
+          "capture": "link-Q309-other.wikibase.cloud.json"
+        },
+        {
+          "pageid": 119115,
+          "ns": 122,
+          "title": "Property:P72",
+          "url": "https://librarybase.org/entity/P1",
+          "capture": "link-Q309-librarybase.org.json"
+        },
+        {
+          "pageid": 119115,
+          "ns": 122,
+          "title": "Property:P72",
+          "url": "https://data.r74n.com/entity/P169",
+          "capture": "link-Q309-data.r74n.com.json"
+        },
+        {
+          "pageid": 115936,
+          "ns": 120,
+          "title": "Item:Q132118",
+          "url": "https://data.r74n.com/entity/Q2426",
+          "capture": "link-Q309-data.r74n.com.json"
+        },
+        {
+          "pageid": 119114,
+          "ns": 120,
+          "title": "Item:Q132248",
+          "url": "https://data.r74n.com/entity/Q10",
+          "capture": "link-Q309-data.r74n.com.json"
+        }
+      ],
+      "captureNotes": [
+        "Selected unchanged entity snaks / reduced siteinfo fields from public captures on 2026-12-31; partial demonstration only."
+      ],
+      "siteinfo": {
+        "query": {
+          "general": {
+            "server": "https://wikidp.wikibase.cloud",
+            "articlepath": "/wiki/$1",
+            "wikibase-conceptbaseuri": "https://wikidp.wikibase.cloud/entity/",
+            "scriptpath": "/w"
+          },
+          "namespaces": {
+            "0": {
+              "id": 0,
+              "name": ""
+            },
+            "120": {
+              "id": 120,
+              "name": "Item",
+              "canonical": "Item",
+              "defaultcontentmodel": "wikibase-item"
+            },
+            "122": {
+              "id": 122,
+              "name": "Property",
+              "canonical": "Property",
+              "defaultcontentmodel": "wikibase-property"
+            },
+            "640": {
+              "id": 640,
+              "name": "EntitySchema",
+              "canonical": "EntitySchema",
+              "defaultcontentmodel": "EntitySchema"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "Q1220",
+      "baseUrl": "https://organisational-rules.wikibase.cloud",
+      "entities": {
+        "P6": {
+          "id": "P6",
+          "type": "property",
+          "datatype": "url",
+          "pageid": 16,
+          "ns": 122,
+          "title": "Property:P6",
+          "lastrevid": 7043,
+          "claims": {
+            "P6": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P6",
+                  "hash": "71b44bd8ecdb0d267ab46e3a1698792586eb85a4",
+                  "datavalue": {
+                    "value": "https://librarybase.org/entity/P1",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P6$1000d4d2-4a77-da1a-036c-5c1d76f00957",
+                "rank": "normal"
+              }
+            ]
+          }
+        }
+      },
+      "rendered": [
+        {
+          "pageid": 16,
+          "ns": 122,
+          "title": "Property:P6",
+          "url": "https://librarybase.org/entity/P1",
+          "capture": "link-Q1220-librarybase.org.json"
+        },
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/Special:MyLanguage/Help:Data_type",
+          "capture": "sample-ors-ordinary-https.json"
+        },
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/Q7186",
+          "capture": "sample-ors-ordinary-https.json"
+        },
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/Property:P106",
+          "capture": "sample-ors-ordinary-https.json"
+        },
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/Q169470",
+          "capture": "sample-ors-ordinary-https.json"
+        },
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/Q593644",
+          "capture": "sample-ors-ordinary-https.json"
+        },
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/Wikidata:Glossary#Label",
+          "capture": "sample-ors-ordinary-https.json"
+        },
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/Wikidata:Glossary#Description",
+          "capture": "sample-ors-ordinary-https.json"
+        },
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/Special:MyLanguage/Help:Item",
+          "capture": "sample-ors-ordinary-https.json"
+        },
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/Special:MyLanguage/Help:Aliases",
+          "capture": "sample-ors-ordinary-https.json"
+        },
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/Property:P161",
+          "capture": "sample-ors-ordinary-https.json"
+        }
+      ],
+      "siteinfo": {
+        "query": {
+          "general": {
+            "server": "https://organisational-rules.wikibase.cloud",
+            "articlepath": "/wiki/$1",
+            "wikibase-conceptbaseuri": "https://organisational-rules.wikibase.cloud/entity/",
+            "scriptpath": "/w"
+          },
+          "namespaces": {
+            "0": {
+              "id": 0,
+              "name": ""
+            },
+            "120": {
+              "id": 120,
+              "name": "Item",
+              "canonical": "Item",
+              "defaultcontentmodel": "wikibase-item"
+            },
+            "122": {
+              "id": 122,
+              "name": "Property",
+              "canonical": "Property",
+              "defaultcontentmodel": "wikibase-property"
+            },
+            "640": {
+              "id": 640,
+              "name": "EntitySchema",
+              "canonical": "EntitySchema",
+              "defaultcontentmodel": "EntitySchema"
+            }
+          }
+        }
+      },
+      "captureNotes": [
+        "Selected unchanged entity snaks / reduced siteinfo fields from public captures on 2026-12-31; partial demonstration only."
+      ]
+    },
+    {
+      "id": "Q14",
+      "baseUrl": "https://librarybase.org",
+      "entities": {
+        "P1": {
+          "id": "P1",
+          "type": "property",
+          "datatype": "url",
+          "pageid": 18,
+          "ns": 122,
+          "title": "Property:P1",
+          "lastrevid": 74,
+          "claims": {
+            "P1": [
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P1",
+                  "hash": "5959e4fe9d03ae57be6dfd6e0ce4d3aded7b6a44",
+                  "datavalue": {
+                    "value": "http://www.wikidata.org/entity/P2888",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P1$926bd696-46aa-0248-6fc3-d1a797bc8582",
+                "rank": "normal"
+              },
+              {
+                "mainsnak": {
+                  "snaktype": "value",
+                  "property": "P1",
+                  "hash": "e8ba6695e5aea69bab28e580e3a4cfae1f496e47",
+                  "datavalue": {
+                    "value": "https://wikibase.world/entity/P4",
+                    "type": "string"
+                  },
+                  "datatype": "url"
+                },
+                "type": "statement",
+                "id": "P1$7f1f7335-43fd-71b7-48c2-30b79ad9e82a",
+                "rank": "normal"
+              }
+            ]
+          }
+        }
+      },
+      "siteinfo": {
+        "query": {
+          "general": {
+            "server": "https://librarybase.org",
+            "articlepath": "/wiki/$1",
+            "wikibase-conceptbaseuri": "https://librarybase.org/entity/",
+            "scriptpath": "/w"
+          },
+          "namespaces": {
+            "0": {
+              "id": 0,
+              "name": ""
+            },
+            "120": {
+              "id": 120,
+              "name": "Item",
+              "canonical": "Item",
+              "defaultcontentmodel": "wikibase-item"
+            },
+            "122": {
+              "id": 122,
+              "name": "Property",
+              "canonical": "Property",
+              "defaultcontentmodel": "wikibase-property"
+            },
+            "640": {
+              "id": 640,
+              "name": "EntitySchema",
+              "canonical": "EntitySchema",
+              "defaultcontentmodel": "EntitySchema"
+            }
+          }
+        }
+      },
+      "captureNotes": [
+        "Selected unchanged entity snaks / reduced siteinfo fields from public captures on 2026-12-31; partial demonstration only."
+      ]
+    },
+    {
+      "id": "Q12",
+      "baseUrl": "https://other.wikibase.cloud",
+      "scan": false,
+      "captureNotes": [
+        "Selected unchanged entity snaks / reduced siteinfo fields from public captures on 2026-12-31; partial demonstration only."
+      ],
+      "entities": {}
+    },
+    {
+      "id": "Q1470",
+      "baseUrl": "https://fortbreendonk.wikibase.cloud",
+      "siteinfo": {
+        "query": {
+          "general": {
+            "server": "https://fortbreendonk.wikibase.cloud",
+            "scriptpath": "/w",
+            "wikibase-conceptbaseuri": "https://fortbreendonk.wikibase.cloud/entity/",
+            "articlepath": "/wiki/$1",
+            "sitename": "Vrienden Fort Breendonk",
+            "generator": "MediaWiki 1.43.13"
+          },
+          "namespaces": {
+            "-2": {
+              "id": -2,
+              "case": "first-letter",
+              "name": "Media",
+              "subpages": false,
+              "canonical": "Media",
+              "content": false,
+              "nonincludable": false
+            },
+            "-1": {
+              "id": -1,
+              "case": "first-letter",
+              "name": "Special",
+              "subpages": false,
+              "canonical": "Special",
+              "content": false,
+              "nonincludable": false
+            },
+            "0": {
+              "id": 0,
+              "case": "first-letter",
+              "name": "",
+              "subpages": false,
+              "content": true,
+              "nonincludable": false
+            },
+            "1": {
+              "id": 1,
+              "case": "first-letter",
+              "name": "Talk",
+              "subpages": true,
+              "canonical": "Talk",
+              "content": false,
+              "nonincludable": false
+            },
+            "2": {
+              "id": 2,
+              "case": "first-letter",
+              "name": "User",
+              "subpages": true,
+              "canonical": "User",
+              "content": false,
+              "nonincludable": false
+            },
+            "3": {
+              "id": 3,
+              "case": "first-letter",
+              "name": "User talk",
+              "subpages": true,
+              "canonical": "User talk",
+              "content": false,
+              "nonincludable": false
+            },
+            "4": {
+              "id": 4,
+              "case": "first-letter",
+              "name": "Project",
+              "subpages": true,
+              "canonical": "Project",
+              "content": false,
+              "nonincludable": false
+            },
+            "5": {
+              "id": 5,
+              "case": "first-letter",
+              "name": "Project talk",
+              "subpages": true,
+              "canonical": "Project talk",
+              "content": false,
+              "nonincludable": false
+            },
+            "6": {
+              "id": 6,
+              "case": "first-letter",
+              "name": "File",
+              "subpages": false,
+              "canonical": "File",
+              "content": false,
+              "nonincludable": false
+            },
+            "7": {
+              "id": 7,
+              "case": "first-letter",
+              "name": "File talk",
+              "subpages": true,
+              "canonical": "File talk",
+              "content": false,
+              "nonincludable": false
+            },
+            "8": {
+              "id": 8,
+              "case": "first-letter",
+              "name": "MediaWiki",
+              "subpages": true,
+              "canonical": "MediaWiki",
+              "content": false,
+              "nonincludable": false,
+              "namespaceprotection": "editinterface"
+            },
+            "9": {
+              "id": 9,
+              "case": "first-letter",
+              "name": "MediaWiki talk",
+              "subpages": true,
+              "canonical": "MediaWiki talk",
+              "content": false,
+              "nonincludable": false
+            },
+            "10": {
+              "id": 10,
+              "case": "first-letter",
+              "name": "Template",
+              "subpages": true,
+              "canonical": "Template",
+              "content": false,
+              "nonincludable": false
+            },
+            "11": {
+              "id": 11,
+              "case": "first-letter",
+              "name": "Template talk",
+              "subpages": true,
+              "canonical": "Template talk",
+              "content": false,
+              "nonincludable": false
+            },
+            "12": {
+              "id": 12,
+              "case": "first-letter",
+              "name": "Help",
+              "subpages": true,
+              "canonical": "Help",
+              "content": false,
+              "nonincludable": false
+            },
+            "13": {
+              "id": 13,
+              "case": "first-letter",
+              "name": "Help talk",
+              "subpages": true,
+              "canonical": "Help talk",
+              "content": false,
+              "nonincludable": false
+            },
+            "14": {
+              "id": 14,
+              "case": "first-letter",
+              "name": "Category",
+              "subpages": false,
+              "canonical": "Category",
+              "content": false,
+              "nonincludable": false
+            },
+            "15": {
+              "id": 15,
+              "case": "first-letter",
+              "name": "Category talk",
+              "subpages": true,
+              "canonical": "Category talk",
+              "content": false,
+              "nonincludable": false
+            },
+            "120": {
+              "id": 120,
+              "case": "first-letter",
+              "name": "Item",
+              "subpages": false,
+              "canonical": "Item",
+              "content": true,
+              "nonincludable": false,
+              "defaultcontentmodel": "wikibase-item"
+            },
+            "121": {
+              "id": 121,
+              "case": "first-letter",
+              "name": "Item talk",
+              "subpages": false,
+              "canonical": "Item talk",
+              "content": false,
+              "nonincludable": false
+            },
+            "122": {
+              "id": 122,
+              "case": "first-letter",
+              "name": "Property",
+              "subpages": false,
+              "canonical": "Property",
+              "content": false,
+              "nonincludable": false,
+              "defaultcontentmodel": "wikibase-property"
+            },
+            "123": {
+              "id": 123,
+              "case": "first-letter",
+              "name": "Property talk",
+              "subpages": false,
+              "canonical": "Property talk",
+              "content": false,
+              "nonincludable": false
+            },
+            "640": {
+              "id": 640,
+              "case": "first-letter",
+              "name": "EntitySchema",
+              "subpages": false,
+              "canonical": "EntitySchema",
+              "content": true,
+              "nonincludable": false,
+              "defaultcontentmodel": "EntitySchema"
+            },
+            "641": {
+              "id": 641,
+              "case": "first-letter",
+              "name": "EntitySchema talk",
+              "subpages": true,
+              "canonical": "EntitySchema talk",
+              "content": false,
+              "nonincludable": false,
+              "defaultcontentmodel": "wikitext"
+            },
+            "828": {
+              "id": 828,
+              "case": "first-letter",
+              "name": "Module",
+              "subpages": true,
+              "canonical": "Module",
+              "content": false,
+              "nonincludable": false
+            },
+            "829": {
+              "id": 829,
+              "case": "first-letter",
+              "name": "Module talk",
+              "subpages": true,
+              "canonical": "Module talk",
+              "content": false,
+              "nonincludable": false
+            }
+          }
+        }
+      },
+      "rendered": [
+        {
+          "pageid": 1,
+          "ns": 0,
+          "title": "Main Page",
+          "url": "https://www.wikidata.org/wiki/User:Purkii"
+        }
+      ],
+      "captureNotes": [
+        "Single genuine nonstarter public wiki page link from 31 December 2026 broad capture; selected for exclusion regression."
+      ]
+    }
+  ]
+}

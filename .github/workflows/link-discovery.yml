@@ -1,0 +1,137 @@
+name: Wikibase link discovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Number of source sites to inspect (1–25)
+        required: true
+        default: '5'
+        type: string
+      after:
+        description: Resume after this source QID (from previous report)
+        required: false
+        default: ''
+        type: string
+      items:
+        description: Or inspect these exact source QIDs (comma-separated)
+        required: false
+        default: ''
+        type: string
+      data_links:
+        description: Discover links supported by actual data statements
+        required: true
+        default: true
+        type: boolean
+      community_links:
+        description: Discover independently authored ordinary page links
+        required: true
+        default: true
+        type: boolean
+      write:
+        description: "Write edits (off = dry run): verified allowlisted forward additions only"
+        required: true
+        default: false
+        type: boolean
+      allowlist:
+        description: Up to 5 exact additions from dry run (Qsource:P55/P79:Qtarget, comma-separated)
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  discover-links:
+    if: github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: wikibase-world-bot-operations
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - name: Check planner and collector
+        run: |
+          npm run typecheck
+          npm run lint
+          node --import tsx --test test/link-audit.test.ts test/relationship-discovery.test.ts test/relationship-writer.test.ts
+      - name: Plan links and optionally add verified selected claims
+        env:
+          LIMIT: ${{ inputs.limit }}
+          AFTER: ${{ inputs.after }}
+          ITEMS: ${{ inputs.items }}
+          DATA_LINKS: ${{ inputs.data_links }}
+          COMMUNITY_LINKS: ${{ inputs.community_links }}
+          WRITE: ${{ inputs.write }}
+          ALLOWLIST: ${{ inputs.allowlist }}
+          TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
+          TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
+        run: |
+          set -o pipefail
+          args=("--limit=$LIMIT" "--data-links=$DATA_LINKS" "--community-links=$COMMUNITY_LINKS")
+          if [[ -n "$AFTER" ]]; then args+=("--after=$AFTER"); fi
+          if [[ -n "$ITEMS" ]]; then args+=("--items=$ITEMS"); fi
+          if [[ -n "$ALLOWLIST" ]]; then args+=("--allowlist=$ALLOWLIST"); fi
+          if [[ "$WRITE" == "true" ]]; then args+=(--write); fi
+          node --import tsx src/rewrite/cli/discover-links.ts "${args[@]}" > link-discovery.json
+      - name: Summarize results
+        if: always()
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          if (!fs.existsSync('link-discovery.json')) process.exit(0);
+          let report;
+          try { report = JSON.parse(fs.readFileSync('link-discovery.json')); }
+          catch { process.exit(0); }
+          const lines = [
+            '## Wikibase link discovery — ' + report.mode,
+            '',
+            'Source selection: ' + (report.selected.join(', ') || 'none'),
+            'Next after: ' + (report.nextAfter ?? 'explicit source selection'),
+            'Remaining eligible sources: ' + (report.remaining ?? 'explicit source selection'),
+            'Sampled / held; revisit as needed: ' + (report.revisit.join(', ') || 'none'),
+            '',
+            ...Object.entries(report.summary).map(([k,v]) => '- ' + k + ': ' + v),
+            '',
+            'Counts are sample lower bounds for each source direction; the inverse represents the same observation, not additional evidence.',
+            '',
+            '| Source → target | P55 data plan | Community plan | P56 legacy inverse | Data rows / entities | Community rows / pages |',
+            '|---|---|---|---|---:|---:|',
+            ...report.proposals.map(p => {
+              const d = p.supportByType.data || {};
+              const c = p.supportByType.community || {};
+              return '| ' + p.source + ' → ' + p.target + ' | ' + (p.forward.data?.action ?? 'not observed') + ' | ' + (p.forward.community?.action ?? 'not observed') + ' | ' + p.inverse.action +
+                ' | ' + (d.distinctLinkRows || 0) + ' / ' + (d.distinctSourceEntities || 0) +
+                ' | ' + (c.distinctLinkRows || 0) + ' / ' + (c.distinctSourcePages || 0) + ' |';
+            }),
+            '',
+            ...(report.writes?[
+              '### Approved forward additions',
+              '- Attempted: ' + report.writes.attempted,
+              '- Written: ' + report.writes.written,
+              '- Held: ' + report.writes.held,
+              '- Failed: ' + report.writes.failed,
+              ...report.writes.rows.map(row=>'- ' + row.key + ': ' + row.action),
+              '',
+            ]:[]),
+            'Eligible forward-addition keys for an explicit later allowlist: ' + (report.eligibleAllowlistKeys.join(', ') || 'none'),
+            '',
+            'Download the evidence artifact for individual observations, limits, and proposed relationship lines. A missing link in a sample is not proof of absence.',
+          ];
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: link-discovery-evidence
+          path: link-discovery.json
+          if-no-files-found: ignore
+          retention-days: 14

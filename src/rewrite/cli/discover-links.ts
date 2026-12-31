@@ -1,0 +1,319 @@
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { readWorld, type World, safeImportError,createRegistryGuard } from '../sources/metadata-registry.js';
+import { createCloudRegistryFetch } from '../cloud-registry-fetch.js';
+import { captureRelationshipSource, createRelationshipTransport, type CaptureResult } from '../relationship-capture.js';
+import { itemId, obj, registrySites, planRelationships, type RegistryEntity, type RelationshipSchema, type RegistrySite } from '../relationship-plan.js';
+import { auditWikiLinks, type LinkSite } from '../link-audit.js';
+import { selectLinkCandidates } from '../link-candidates.js';
+import {legacyRelationshipIds,parseLegacyRedirects,readLegacyRedirects} from '../relationship-redirects.js';
+import {applyForwardLinkPlans,createForwardLinkEdit,type ForwardLinkDependencies} from '../relationship-writer.js';
+
+export interface LinkRunOptions {
+    limit:number;
+    after?:string;
+    items?:string[];
+    dataLinks:boolean;
+    communityLinks:boolean;
+    fixture?:string;
+    write:boolean;
+    allowlist:string[];
+}
+export function parseOptions(args:string[]):LinkRunOptions{
+    const values=new Map<string,string>();
+    for(const arg of args){
+        if(arg==='--write'){
+            if(values.has('write'))throw Error('Repeated write option');
+            values.set('write','true');
+            continue;
+        }
+        const m=arg.match(/^--(limit|after|items|data-links|community-links|fixture|allowlist)=(.+)$/);
+        if(!m||values.has(m[1]))throw Error('Invalid or repeated link discovery option');
+        values.set(m[1],m[2]);
+    }
+    const limitText=values.get('limit')??'5';
+    if(!/^\d+$/.test(limitText)||Number(limitText)<1||Number(limitText)>25)throw Error('Limit must be 1–25');
+    const limit=Number(limitText);
+    const after=values.get('after');
+    if(after&&!itemId(after))throw Error('Invalid after cursor');
+    const items=values.get('items')?.split(',');
+    if(items&&(after||items.length>limit||new Set(items).size!==items.length||items.some(id=>!itemId(id))))throw Error('Explicit sites must be unique QIDs within limit; cannot combine with after');
+    function flag(key:string){
+        const v=values.get(key)??'true';
+        if(!['true','false'].includes(v))throw Error(key+' must be true or false');
+        return v==='true';
+    }
+    const dataLinks=flag('data-links'),communityLinks=flag('community-links');
+    if(!dataLinks&&!communityLinks)throw Error('Select data links, community links or both');
+    const write=values.has('write');
+    const allowlist=values.get('allowlist')?.split(',').map(key=>key.trim())??[];
+    if(allowlist.length>5||new Set(allowlist).size!==allowlist.length||allowlist.some(key=>{
+        const match=key.match(/^(Q[1-9]\d*):(P55|P79):(Q[1-9]\d*)$/);
+        return !match||!itemId(match[1])||!itemId(match[3])||match[1]===match[3]||
+            (match[2]==='P55'&&!dataLinks)||(match[2]==='P79'&&!communityLinks);
+    }))throw Error('Allowlist must contain up to five unique selected-category Qsource:P55/P79:Qtarget additions');
+    if(write&&(!allowlist.length||values.has('fixture')))throw Error('Write mode requires explicit allowlist and live run');
+    return {limit,after,items,dataLinks,communityLinks,fixture:values.get('fixture'),write,allowlist};
+}
+
+interface Fixture {
+    registry:World[];
+    claims:RegistryEntity[];
+    captures:Record<string,CaptureResult>;
+    schema?:RelationshipSchema;
+    redirectResponse?:unknown;
+}
+export interface LinkRunDependencies {
+    registry:()=>Promise<World[]>;
+    capture:(site:RegistrySite,sites:RegistrySite[])=>Promise<CaptureResult>;
+    claims:(ids:string[])=>Promise<RegistryEntity[]>;
+    redirects?:(ids:string[],world:World[])=>Promise<ReadonlyMap<string,string>>;
+    schema?:RelationshipSchema;
+}
+const key=(s:LinkSite)=>s.id+'|'+new URL(s.baseUrl).origin;
+export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDependencies){
+    const world=await deps.registry();
+    const {online,held}=registrySites(world);
+    const byId=new Map(online.map(site=>[site.id,site]));
+    const selected=options.items??online.filter(s=>!options.after||Number(s.id.slice(1))>Number(options.after.slice(1))).slice(0,options.limit).map(s=>s.id);
+    const captureRows:{id:string;status:string;limitations:string[];checked?:string;observations?:unknown;selection?:unknown;manifestReview?:CaptureResult['manifestReview']}[]=[];
+    const successes:CaptureResult[]=[];
+    for(const id of selected){
+        const source=byId.get(id);
+        if(!source){captureRows.push({id,status:'held',limitations:['not an unambiguous online HTTPS registry site']});continue;}
+        try{
+            const captured=await deps.capture(source,online);
+            if(key(captured.source)!==key({id,baseUrl:source.baseUrl})||!captured.source.siteinfo){
+                throw Error('captured source identity mismatch');
+            }
+            // Registry identity is required even in replay mode. Target
+            // confirmations from any other, unknown or ambiguous root don't
+            // become positive relationship candidates.
+            if(captured.targets.some(target=>!byId.has(target.id)||key(target)!==key(byId.get(target.id)!)||!target.siteinfo)){
+                throw Error('captured target identity mismatch');
+            }
+            successes.push(captured);
+            captureRows.push({id,status:captured.complete?'observed':'sampled',limitations:captured.limitations,checked:captured.checked,manifestReview:captured.manifestReview});
+        }catch(error){
+            // Captured external data and request errors are not printed as
+            // raw arbitrary exception objects. The safe collector reports phase.
+            captureRows.push({id,status:'held',limitations:[error instanceof Error&&/^(?:API HTTP \d+|API request or response validation failed|siteinfo identity or namespace mismatch|incomplete property enumeration|captured source identity mismatch|captured target identity mismatch|HTTP 429: stopping external requests for this run|throttled: further external site requests paused)$/.test(error.message)?error.message:'capture failed or incomplete']});
+        }
+    }
+
+    const candidates:ReturnType<typeof selectLinkCandidates>['candidates']=[];
+    // Public Actions artifacts must not publish scraped URLs, query strings,
+    // arbitrary page text, formatter templates or raw API responses.
+    const safeStatement=(value:unknown)=>typeof value==='string'&&/^[A-Za-z0-9$#-]+$/.test(value)?value:undefined;
+    const safeSupport=(support:ReturnType<typeof selectLinkCandidates>['candidates'][number]['support'][number],sourceId:string)=>{
+        const matches=successes.find(c=>c.source.id===sourceId)?.source.pageSources?.filter(page=>
+            page.pageid===support.sourcePageId&&page.ns===support.sourceNamespace&&
+            page.title.replace(/_/g,' ')===support.sourceTitle.replace(/_/g,' '))??[];
+        return {
+            rowIndex:support.rowIndex,sourceEntity:support.sourceEntity,sourcePageId:support.sourcePageId,sourceNamespace:support.sourceNamespace,
+            sourceRevision:support.sourceRevision??(matches.length===1?matches[0].revision:undefined),targetEntity:support.targetEntity,
+            methods:support.methods,statements:support.statements.map(s=>({...s,statement:safeStatement(s.statement)})),
+        };
+    };
+    const safeCandidate=(candidate:ReturnType<typeof selectLinkCandidates>['candidates'][number])=>({
+        type:candidate.type,source:candidate.source,target:candidate.target,support:candidate.support.map(s=>safeSupport(s,candidate.source)),
+    });
+    for(const c of successes){
+        const audit=auditWikiLinks({sites:[{...c.source,scan:true},...c.targets.map(t=>({...t,scan:false}))]});
+        const selection=selectLinkCandidates(audit,{dataLinks:options.dataLinks,communityLinks:options.communityLinks,holdPartialStarter:true,filterReportedMainPage:true});
+        const row=captureRows.find(r=>r.id===c.source.id)!;
+        row.observations={
+            source:{id:c.source.id,baseUrl:new URL(c.source.baseUrl).origin},
+            summary:audit.summary,relationships:audit.relationships,
+            reviews:audit.reviews.map(r=>({sourceSite:r.sourceSite,property:r.property,statement:safeStatement(r.statement),reason:r.reason})),
+            // Canonical registry identity + API entity/page and statement
+            // identifiers provide evidence without republishing arbitrary URLs.
+            registeredEvidence:audit.links.flatMap((r,index)=>r.target.site&&byId.has(r.target.site)?[{
+                rowIndex:index,sourceSite:r.sourceSite,
+                sourcePage:{ns:r.source.ns,pageid:r.source.pageid,entity:r.source.entity,revision:r.source.revision},
+                targetSite:r.target.site,targetBase:byId.get(r.target.site)!.baseUrl,targetEntity:r.target.entity,
+                targetEvidence:r.targetEvidence,structuralEvidence:r.structuralEvidence,
+                evidence:r.evidence.map(e=>({method:e.method,slot:e.slot,property:e.property,statement:safeStatement(e.statement),path:e.path,rank:e.rank})),
+            }]:[]),
+            sourceRevisions:c.source.pageSources?.map(({ns,pageid,revision})=>({ns,pageid,revision}))??[],
+        };
+        row.selection={
+            modes:selection.modes,rawAvailable:selection.rawAvailable,available:selection.available,
+            included:selection.included,excluded:selection.excluded,disabled:selection.disabled,
+            starterFilter:{...selection.starterFilter,suppressedCommunitySupport:selection.starterFilter.suppressedCommunitySupport.map(({rowIndex,source,target,reason})=>({rowIndex,source,target,reason}))},
+            reviewOnlyReasons:selection.reviewOnlyReasons,nonPromotedEvidence:selection.nonPromotedEvidence,
+            candidates:selection.candidates.map(safeCandidate),
+        };
+        candidates.push(...selection.candidates);
+    }
+
+    const ids=[...new Set(candidates.flatMap(c=>[c.source,c.target]))];
+    const claims=ids.length?await deps.claims(ids):[];
+    const current=claims.filter(c=>byId.get(c.id)?.lastrevid===c.lastrevid);
+    const legacyIds=legacyRelationshipIds(current,world,deps.schema?.communityProperty);
+    const redirects=legacyIds.length&&deps.redirects?await deps.redirects(legacyIds.slice(0,100),world):new Map<string,string>();
+    const proposals=planRelationships(candidates,current,{schema:deps.schema,registryIds:new Set(world.map(entity=>entity.id)),redirects});
+    const sourceEvidence=new Map(successes.map(c=>{
+        const general=obj(obj(c.source.siteinfo?.query).general);
+        const root=new URL(c.source.baseUrl).origin;
+        const script=general.scriptpath;
+        // Only a validated conventional same-origin API endpoint is
+        // exported for reference preparation, never an arbitrary page URL.
+        const sourceApi=typeof script==='string'&&['/w',''].includes(script.replace(/\/$/,''))?
+            root+script.replace(/\/$/,'')+'/api.php':undefined;
+        return [c.source.id,{sourceApi,retrieved:c.checked}];
+    }));
+    const nextAfter=options.items?undefined:selected.at(-1)??options.after;
+    const remaining=options.items?undefined:online.filter(site=>!nextAfter||Number(site.id.slice(1))>Number(nextAfter.slice(1))).length;
+    const changed=claims.filter(c=>byId.get(c.id)?.lastrevid!==c.lastrevid).map(c=>c.id);
+    return {
+        mode:'read-only',
+        schema:deps.schema??{dataProperty:'P55'},
+        scope:'positive sampled evidence only; no deletion, negative inference or live write',
+        options:{limit:options.limit,after:options.after,items:options.items,dataLinks:options.dataLinks,communityLinks:options.communityLinks,allowlist:options.allowlist},
+        registry:{eligible:online.length,held},
+        selected,nextAfter,remaining,
+        revisit: captureRows.filter(row=>row.status!=='observed').map(row=>row.id),
+        completed: captureRows.filter(row=>row.status==='observed').map(row=>row.id),
+        sampled: captureRows.filter(row=>row.status==='sampled').map(row=>row.id),
+        held: captureRows.filter(row=>row.status==='held').map(row=>row.id),
+        changedRegistryItems:changed,
+        eligibleAllowlistKeys:proposals.flatMap(p=>Object.values(p.forward).flatMap(direction=>
+            direction?.action==='add-claim'?[p.source+':'+direction.property+':'+p.target]:[])),
+        legacyRedirects:{verified:[...redirects].map(([from,to])=>({from,to})),unresolved:legacyIds.filter(id=>!redirects.has(id))},
+        evidence:captureRows,
+        proposals:proposals.map(p=>({...p,sourceRoot:byId.get(p.source)?.baseUrl,targetRoot:byId.get(p.target)?.baseUrl,...sourceEvidence.get(p.source),evidence:p.evidence.map(e=>({...safeSupport(e,p.source),type:e.type}))})),
+        summary:{plannedPairs:proposals.length,dataPairs:proposals.filter(p=>p.types.includes('data')).length,
+            communityPairs:proposals.filter(p=>p.types.includes('community')).length,
+            both:proposals.filter(p=>p.types.length===2).length,
+            proposedData:proposals.filter(p=>p.forward.data?.action==='add-claim').length,
+            proposedCommunity:proposals.filter(p=>p.forward.community?.action==='add-claim').length,
+            existingData:proposals.filter(p=>['existing-claim','existing-via-redirect'].includes(p.forward.data?.action??'')).length,
+            existingCommunity:proposals.filter(p=>['existing-claim','existing-via-redirect'].includes(p.forward.community?.action??'')).length,
+            existingGenericInverse:proposals.filter(p=>['existing-claim','existing-via-redirect'].includes(p.inverse.action)).length,
+            heldMissingInverse:proposals.filter(p=>p.inverse.action==='held-missing-inverse').length,
+            legacyP55Review:proposals.filter(p=>p.legacyP55).length,
+            existingViaRedirect:proposals.reduce((n,p)=>n+Number(p.forward.data?.action==='existing-via-redirect')+Number(p.forward.community?.action==='existing-via-redirect')+Number(p.inverse.action==='existing-via-redirect'),0),
+            review:proposals.filter(p=>p.forward.data?.action==='review'||p.forward.community?.action==='review'||p.inverse.action==='review'||p.legacyP55).length},
+    };
+}
+
+// The community property is configured here after the registry schema is
+// confirmed; historical replay can deliberately leave it unbound.
+const confirmedSchema:RelationshipSchema={dataProperty:'P55',communityProperty:'P79'};
+
+export async function verifyRelationshipSchema(get:typeof fetch,schema=confirmedSchema):Promise<RelationshipSchema>{
+    const url=new URL('https://wikibase.world/w/api.php');
+    const expected=[
+        [schema.dataProperty,'links to Wikibase via statements'],
+        ...(schema.communityProperty?[[schema.communityProperty,'links to Wikibase via wiki pages']]:[]),
+    ];
+    url.search=new URLSearchParams({
+        action:'wbgetentities',ids:expected.map(([id])=>id).join('|'),
+        props:'info|datatype|labels',languages:'en',redirects:'no',format:'json',formatversion:'2',
+    }).toString();
+    const response=await get(url,{redirect:'error'});
+    if(response.status!==200)throw Error('Relationship property schema lookup failed');
+    const payload=obj(await response.json());
+    if(payload.error||payload.warnings)throw Error('Relationship property schema lookup failed');
+    const entities=obj(payload.entities);
+    for(const [id,label] of expected){
+        const e=obj(entities[id]);
+        const english=obj(obj(e.labels).en).value;
+        if(e.id!==id||e.type!=='property'||e.redirects||Object.hasOwn(e,'missing')||
+            typeof english!=='string'||english.trim().toLowerCase()!==label.toLowerCase()||e.datatype!=='wikibase-item'){
+            throw Error('Relationship property schema does not match confirmed IDs');
+        }
+    }
+    return schema;
+}
+
+export async function readRelationshipClaims(ids:string[],get:typeof fetch):Promise<RegistryEntity[]>{
+    const rows:RegistryEntity[]=[];
+    for(let i=0;i<ids.length;i+=50){
+        const batch=ids.slice(i,i+50);
+        const url=new URL('https://wikibase.world/w/api.php');
+        url.search=new URLSearchParams({action:'wbgetentities',ids:batch.join('|'),props:'info|claims',redirects:'no',format:'json',formatversion:'2'}).toString();
+        const response=await get(url,{headers:{'User-Agent':'WikibaseWorld-Addbot-LinkDiscovery/1.0 (https://github.com/addshore/wikibase.world)'},redirect:'error'});
+        if(response.status!==200)throw Error('Registry relationship lookup failed');
+        const data=obj(await response.json());
+        if(data.error||data.warnings)throw Error('Registry relationship lookup failed');
+        for(const id of batch){
+            const e=obj(obj(data.entities)[id]);
+            if(e.id!==id||e.type!=='item'||Object.hasOwn(e,'missing')||e.redirects||!Number.isSafeInteger(e.lastrevid)||!e.claims||typeof e.claims!=='object'||(Array.isArray(e.claims)&&e.claims.length!==0)){
+                throw Error('Incomplete registry relationship lookup');
+            }
+            rows.push({id,lastrevid:Number(e.lastrevid),claims:obj(e.claims)});
+        }
+    }
+    return rows;
+}
+
+/**
+ * One complete registry snapshot, followed by bounded recentchanges guard
+ * refreshes before each selected edit. Starting the cursor before the
+ * initial read covers concurrent additions/renames over the capture period.
+ * Each refresh re-reads changed entities only and retains old identity
+ * blockers for tombstones. The writer also reads exact endpoints freshly.
+ */
+export function createGuardedLinkRegistry(
+    load:()=>Promise<World[]>,
+    guard:{begin:()=>Promise<void>;refresh:(world:World[],confirmed:ReadonlyMap<string,number>)=>Promise<{world:World[]}>},
+){
+    let snapshot:World[]|undefined;
+    return async()=>{
+        if(!snapshot){
+            await guard.begin();
+            snapshot=await load();
+        }else{
+            // Conservatively re-read recent changes, including our own writes.
+            snapshot=(await guard.refresh(snapshot,new Map())).world;
+        }
+        return snapshot;
+    };
+}
+
+export async function runRelationshipCli(args:string[]){
+    const options=parseOptions(args);
+    let dependencies:LinkRunDependencies;
+    let writeDependencies:ForwardLinkDependencies|undefined;
+    if(options.fixture){
+        const fixture=JSON.parse(await readFile(options.fixture,'utf8')) as Fixture;
+        dependencies={registry:async()=>fixture.registry,claims:async ids=>fixture.claims.filter(c=>ids.includes(c.id)),
+            capture:async site=>{const c=fixture.captures[site.id];if(!c)throw Error('capture unavailable');return c;},schema:fixture.schema,
+            redirects:async(ids,world)=>parseLegacyRedirects(ids,fixture.redirectResponse,world)};
+    }else{
+        // No credentials are accessed/used during a dry run. Write mode
+        // must be explicitly selected with a bounded exact allowlist.
+        const edit=options.write?createForwardLinkEdit(process.env.TARGET_WIKIBASE_USERNAME??'',process.env.TARGET_WIKIBASE_PASSWORD??''):undefined;
+        const get=createCloudRegistryFetch({origin:'https://wikibase.world',fetch:(url,init)=>fetch(url,{...init,redirect:'error'})})('initial');
+        const freshGet:typeof fetch=(url,init)=>{
+            const headers=new Headers(init?.headers);
+            headers.set('Cache-Control','no-cache');
+            return get(url,{...init,headers,cache:'no-store'});
+        };
+        const ask=createRelationshipTransport();
+        const schema=await verifyRelationshipSchema(freshGet);
+        const registry=options.write?createGuardedLinkRegistry(()=>readWorld(freshGet),createRegistryGuard(freshGet)):()=>readWorld(get);
+        const claims=(ids:string[])=>readRelationshipClaims(ids,freshGet);
+        const redirects=(ids:string[],world:World[])=>readLegacyRedirects(ids,world,freshGet);
+        dependencies={schema,registry,claims,redirects,capture:(source,sites)=>captureRelationshipSource(source,sites,ask,{dataLinks:options.dataLinks,communityLinks:options.communityLinks})};
+        if(edit)writeDependencies={registry,claims,redirects,edit,pause:()=>new Promise(resolve=>setTimeout(resolve,1000))};
+    }
+    const report=await runLinkDiscovery(options,dependencies);
+    const writes=writeDependencies?await applyForwardLinkPlans(report,options.allowlist,writeDependencies):undefined;
+    const delivery={...report,...(writes&&{mode:'write-verified-forward-additions',writes})};
+    console.log(JSON.stringify(delivery,null,2));
+    console.error(JSON.stringify({selected:report.selected,nextAfter:report.nextAfter,remaining:report.remaining,revisit:report.revisit,...report.summary,
+        ...(writes&&{attempted:writes.attempted,written:writes.written,writeHeld:writes.held,writeFailed:writes.failed})}));
+    if((report.selected.length && report.held.length===report.selected.length)||writes?.failed||writes?.stopped)process.exitCode=1;
+    return delivery;
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+    runRelationshipCli(process.argv.slice(2)).catch(error=>{
+        const safe=safeImportError(error);
+        console.error(safe==='Metadata import failed: invalid data or unexpected error'?'Link discovery stopped: invalid options, registry data or capture response':safe);
+        process.exitCode=1;
+    });
+}

@@ -1,0 +1,325 @@
+import { publicSnapshotFetch, validateSnapshotUrl } from '../snapshot-network.js';
+import { auditWikiLinks, type LinkSite, type PageSource, type RenderedLink } from './link-audit.js';
+import { arr, obj, type RegistrySite } from './relationship-plan.js';
+import { discover } from './link-property-discovery.mjs';
+import { manifestQuality } from './link-manifest-quality.mjs';
+
+const agent = 'WikibaseWorld-Addbot-LinkDiscovery/1.0 (https://github.com/addshore/wikibase.world)';
+const idPattern = /^[PQL][1-9]\d*$/;
+const batchSize = 50;
+const pageBudget = 5;
+const targetSiteBudget = 12;
+const targetEntityBudget = 50;
+const pause = (ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+type Obj = Record<string,unknown>;
+type Params = Record<string,string>;
+export interface CaptureResult {
+    source: LinkSite;
+    targets: LinkSite[];
+    complete: boolean;
+    limitations: string[];
+    checked: string;
+    manifestReview?: {status:string;issues:{property:string;target:string;severity:string;reasons:string[]}[]};
+}
+interface Profile {
+    site: LinkSite;
+    api: URL;
+    namespaces: Record<string,Obj>;
+}
+
+class CaptureError extends Error {}
+export function createRelationshipTransport(get: typeof fetch = publicSnapshotFetch, sleep = pause) {
+    let lastRequest = 0;
+    let throttled = false;
+    return async (site:RegistrySite,endpoint:URL,params?:Params):Promise<Obj>=>{
+        const root=new URL(site.baseUrl);
+        const url=new URL(endpoint);
+        validateSnapshotUrl(url);
+        if(root.origin!==url.origin||url.protocol!=='https:'||url.username||url.password||url.port||
+            !['/w/api.php','/api.php','/w/rest.php/wikibase-manifest/v0/manifest','/rest.php/wikibase-manifest/v0/manifest'].includes(url.pathname)){
+            throw new CaptureError('unsafe or unregistered API endpoint');
+        }
+        if(throttled)throw new CaptureError('throttled: further external site requests paused');
+        if(params)url.search=new URLSearchParams({...params,format:'json',formatversion:'2'}).toString();
+        const delay=Math.max(0,1250-(Date.now()-lastRequest));
+        if(delay)await sleep(delay);
+        lastRequest=Date.now();
+        const response=await get(url,{headers:{'User-Agent':agent},redirect:'error',signal:AbortSignal.timeout(25_000)});
+        if(response.status===429){
+            throttled=true;
+            throw new CaptureError('HTTP 429: stopping external requests for this run');
+        }
+        if(response.status!==200)throw new CaptureError('API HTTP '+response.status);
+        if(response.url&&new URL(response.url).origin!==root.origin)throw new CaptureError('unexpected response origin');
+        const payload=obj(await response.json());
+        if(payload.error||payload.warnings)throw new CaptureError('API error or warning');
+        return payload;
+    };
+}
+
+type Requester = ReturnType<typeof createRelationshipTransport>;
+function safeReason(error:unknown) {
+    return error instanceof CaptureError?error.message:'API request or response validation failed';
+}
+
+async function profile(site:RegistrySite,ask:Requester):Promise<Profile>{
+    const root=new URL(site.baseUrl);
+    const paths=['/w/api.php','/api.php'];
+    let last:unknown;
+    for(const path of paths){
+        const api=new URL(path,root);
+        try{
+            const data=await ask(site,api,{action:'query',meta:'siteinfo',siprop:'general|namespaces'});
+            const query=obj(data.query),general=obj(query.general);
+            const namespaces=Object.fromEntries(Object.entries(obj(query.namespaces)).map(([key,val])=>[key,obj(val)]));
+            if(typeof general.server!=='string'||!/^(https?:)?\/\//i.test(general.server)||
+                new URL(general.server,root).origin!==root.origin||
+                typeof general.scriptpath!=='string'||general.scriptpath.replace(/\/$/,'')+'/api.php'!==path||
+                typeof general.articlepath!=='string'||
+                ['wikibase-item','wikibase-property'].some(model=>Object.values(namespaces).filter(n=>n.defaultcontentmodel===model).length!==1)){
+                throw new CaptureError('siteinfo identity or namespace mismatch');
+            }
+            return {site:{id:site.id,baseUrl:site.baseUrl,siteinfo:data,entities:{}},api,namespaces};
+        }catch(error){
+            last=error;
+            if(error instanceof CaptureError&&error.message.includes('429'))throw error;
+        }
+    }
+    throw new CaptureError(safeReason(last));
+}
+
+function idForTitle(title:string,namespace:Obj):string|undefined{
+    const names=[namespace.name,namespace.canonical].filter(n=>typeof n==='string') as string[];
+    for(const name of names){
+        const prefix=name?name+':':'';
+        if(!title.startsWith(prefix))continue;
+        const id=title.slice(prefix.length);
+        if(idPattern.test(id))return id;
+    }
+    return undefined;
+}
+
+function nextToken(payload:Obj,key:string,seen:Set<string>):Params|undefined{
+    if(!payload.continue)return undefined;
+    const continuation=obj(payload.continue);
+    if(Object.keys(continuation).some(k=>k!==key&&k!=='continue')||typeof continuation[key]!=='string'||
+        typeof continuation.continue!=='string'||seen.has(continuation[key])){
+        throw new CaptureError('unexpected or repeating API continuation');
+    }
+    seen.add(continuation[key]);
+    return {[key]:continuation[key],continue:continuation.continue};
+}
+
+async function listProperties(source:RegistrySite,p:Profile,ask:Requester){
+    const namespace=Object.values(p.namespaces).find(n=>n.defaultcontentmodel==='wikibase-property')!;
+    let continuation:Params|undefined={};
+    const ids=new Set<string>(),seen=new Set<string>();
+    for(let i=0;i<pageBudget&&continuation;i++){
+        const data=await ask(source,p.api,{action:'query',list:'allpages',apnamespace:String(namespace.id),aplimit:String(batchSize),apfilterredir:'nonredirects',...continuation});
+        const values=obj(data.query).allpages;
+        if(!Array.isArray(values))throw new CaptureError('incomplete property enumeration');
+        for(const raw of values){
+            const page=obj(raw);
+            const id=typeof page.title==='string'&&page.ns===namespace.id?idForTitle(page.title,namespace):undefined;
+            if(!id||!id.startsWith('P')||ids.has(id))throw new CaptureError('invalid or duplicate property enumeration');
+            ids.add(id);
+        }
+        continuation=nextToken(data,'apcontinue',seen);
+    }
+    return {ids:[...ids],complete:!continuation};
+}
+
+async function getEntities(site:RegistrySite,p:Profile,ids:string[],ask:Requester){
+    for(let i=0;i<ids.length;i+=batchSize){
+        const batch=[...new Set(ids.slice(i,i+batchSize))];
+        if(!batch.length)continue;
+        const data=await ask(site,p.api,{action:'wbgetentities',ids:batch.join('|'),props:'info|claims|datatype|labels|aliases',languages:'en',redirects:'no'});
+        const entities=obj(data.entities);
+        for(const id of batch){
+            const e=obj(entities[id]);
+            if(e.id!==id)throw new CaptureError('missing or mismatched entity response');
+            if(Object.hasOwn(e,'missing')||e.redirects){p.site.entities![id]=e;continue;}
+            const kind=id.startsWith('P')?'property':id.startsWith('Q')?'item':'lexeme';
+            const expected=Object.values(p.namespaces).find(n=>n.defaultcontentmodel==='wikibase-'+kind);
+            if(e.type!==kind||!expected||e.ns!==expected.id||typeof e.title!=='string'||
+                idForTitle(e.title,expected)!==id||(!Array.isArray(e.claims)&&typeof e.claims!=='object')||
+                (Array.isArray(e.claims)&&e.claims.length))throw new CaptureError('entity type/content namespace mismatch');
+            p.site.entities![id]=e;
+        }
+    }
+}
+
+async function renderedLinks(source:RegistrySite,p:Profile,ask:Requester){
+    const scannedNamespaces=Object.values(p.namespaces).filter(n=>n.id===0||
+        ['wikibase-item','wikibase-property','wikibase-lexeme'].includes(String(n.defaultcontentmodel))).map(n=>String(n.id));
+    let continuation:Params|undefined={};
+    const links:RenderedLink[]=[],seen=new Set<string>();
+    // Keep the unsupported HTTP-only part explicit. Target URI aliases
+    // advertised over HTTP may still be found through structured statements.
+    for(let i=0;i<pageBudget&&continuation;i++){
+        const data=await ask(source,p.api,{action:'query',list:'exturlusage',euprotocol:'https',eunamespace:scannedNamespaces.join('|'),euprop:'title|ids|url',eulimit:String(batchSize),...continuation});
+        const rows=obj(data.query).exturlusage;
+        if(!Array.isArray(rows))throw new CaptureError('incomplete rendered link enumeration');
+        for(const raw of rows){
+            const row=obj(raw);
+            if(typeof row.url!=='string'||typeof row.title!=='string'||typeof row.ns!=='number'||!scannedNamespaces.includes(String(row.ns))||typeof row.pageid!=='number')throw new CaptureError('invalid rendered link');
+            links.push({url:row.url,title:row.title,ns:row.ns,pageid:row.pageid});
+        }
+        continuation=nextToken(data,'eucontinue',seen);
+    }
+    return {links,complete:!continuation};
+}
+
+async function capturePageSources(source:RegistrySite,p:Profile,ask:Requester,limitations:string[]){
+    // Fetch wikitext for suspicious partial or complete tutorial examples,
+    // not for all ordinary pages. A half-set is not evidence of authorship.
+    const mainpage=obj(obj(p.site.siteinfo?.query).general).mainpage;
+    const normalizeTitle=(title:string)=>title.replace(/_/g,' ').trim();
+    const sourceIds=new Set<number>();
+    for(const row of p.site.rendered??[]){
+        if(row.ns!==0||row.pageid===undefined)continue;
+        // The workflow has a deliberate per-destination main-page policy;
+        // source wikitext is unnecessary there, but still useful elsewhere.
+        if(typeof mainpage==='string'&&normalizeTitle(row.title)===normalizeTitle(mainpage))continue;
+        try{
+            const url=new URL(row.url);
+            if(['www.wikidata.org','wikidata.org'].includes(url.hostname)&&
+                /(?:Q7186|Q169470|Q593644|P106|P161|Help:|Wikidata:Glossary)/i.test(decodeURIComponent(url.pathname)))sourceIds.add(row.pageid);
+        }catch{ /* unrecognized URL stays raw evidence */ }
+    }
+    const pageids=[...sourceIds].slice(0,batchSize);
+    if(!pageids.length)return;
+    try{
+        const response=await ask(source,p.api,{action:'query',prop:'revisions',rvprop:'ids|content',rvslots:'main',pageids:pageids.join('|')});
+        const pages=obj(response.query).pages;
+        if(!Array.isArray(pages))throw new CaptureError('no source wikitext');
+        const sources:PageSource[]=[];
+        for(const raw of pages){
+            const page=obj(raw),rev=obj(arr(page.revisions)[0]),slot=obj(obj(rev.slots).main);
+            if(typeof page.title==='string'&&page.ns===0&&typeof page.pageid==='number'&&pageids.includes(page.pageid)&&
+                typeof slot.content==='string'&&slot.contentmodel==='wikitext'){
+                sources.push({title:page.title,ns:0,pageid:page.pageid,wikitext:slot.content,
+                    revision:typeof rev.revid==='number'?rev.revid:undefined});
+            }
+        }
+        p.site.pageSources=sources;
+        if(sources.length!==sourceIds.size)limitations.push('not all suspicious starter pages have source evidence');
+    }catch(error){
+        limitations.push('starter-page source unavailable: '+safeReason(error));
+    }
+}
+
+function propertyMap(p:Profile):Record<string,Obj>{
+    return Object.fromEntries(Object.entries(p.site.entities??{}).filter(([,e])=>e.type==='property'&&!Object.hasOwn(e,'missing')&&!e.redirects));
+}
+
+function formatterRoles(discovery: ReturnType<typeof discover>, id: string) {
+    return arr(obj(discovery.formatterRolesBySite)[id]).flatMap(raw=>{
+        const r=obj(raw);return typeof r.property==='string'&&typeof r.evidence==='string'?
+            [{property:r.property,evidence:r.evidence}]:[];
+    });
+}
+
+async function detectFormatterRoles(source:RegistrySite,p:Profile,ask:Requester,limitations:string[]){
+    const map=propertyMap(p);
+    const blind=discover({[source.id]:map});
+    let chosen=blind;
+    // Manifest is optional; claims always scanned blind first. Validate
+    // identity before considering declarations, and quarantine role conflicts.
+    try{
+        const manifestUrl=new URL(p.api.pathname.replace(/api\.php$/,'rest.php/wikibase-manifest/v0/manifest'),p.api.origin);
+        const manifest=await ask(source,manifestUrl);
+        const action=obj(manifest.api).action;
+        if(typeof action!=='string'||! /^(https?:)?\/\//i.test(action)||new URL(action,p.api.origin).href!==p.api.href){
+            throw new CaptureError('manifest Action API mismatch');
+        }
+        const root=manifest.root_script_url;
+        if(typeof root!=='string'||! /^(https?:)?\/\//i.test(root)||new URL(root,p.api.origin).href.replace(/\/$/,'')!==p.api.href.replace(/\/api\.php$/,'')){
+            throw new CaptureError('manifest root mismatch');
+        }
+        const normalized={...manifest,root_script_url:new URL(root,p.api.origin).href,api:{...obj(manifest.api),action:p.api.href}};
+        const assisted=discover({[source.id]:map},{},{[source.id]:normalized});
+        const quality=manifestQuality(source.id,map,blind,assisted);
+        if(quality.status==='hold-conflicted-manifest')limitations.push('manifest bootstrap contradiction; independent evidence only');
+        else chosen=assisted;
+        if(quality.issues.length)limitations.push('manifest mapping disagreement; contested properties withheld');
+        // No disputed formatter may be used as a bootstrap.
+        p.site.formatterRoles=formatterRoles(chosen,source.id).filter(role=>!quality.heldProperties.includes(role.property));
+        return {status:quality.status,issues:quality.issues.map(issue=>({
+            property:issue.declaredProperty,target:issue.declaredTarget,severity:issue.severity,reasons:issue.reasons,
+        }))};
+    }catch(error){
+        // Manifest availability is not required or evidence of site failure.
+        limitations.push('manifest unavailable or invalid: '+safeReason(error));
+        p.site.formatterRoles=formatterRoles(blind,source.id);
+        return {status:'unavailable-or-invalid',issues:[]};
+    }
+}
+
+function referencedHosts(source:LinkSite){
+    const hosts=new Set<string>();
+    const data=JSON.stringify({entities:source.entities,rendered:source.rendered});
+    for(const match of data.matchAll(/https?:\/\/([a-z0-9.-]+)(?=[/:?#"\\]|$)/ig))hosts.add(match[1].toLowerCase());
+    return hosts;
+}
+
+export async function captureRelationshipSource(
+    source:RegistrySite, registry:RegistrySite[], ask:Requester,
+    modes={dataLinks:true,communityLinks:true},
+):Promise<CaptureResult>{
+    const p=await profile(source,ask);
+    const limitations:string[]=[];
+    let manifestReview:CaptureResult['manifestReview'];
+    if(modes.dataLinks){
+        const properties=await listProperties(source,p,ask);
+        if(!properties.complete)limitations.push('property enumeration capped');
+        await getEntities(source,p,properties.ids,ask);
+    }
+    const rendered=await renderedLinks(source,p,ask);
+    p.site.rendered=rendered.links;
+    if(!rendered.complete)limitations.push('rendered HTTPS link enumeration capped');
+    if(modes.dataLinks){
+        // Decode entity pages only using their actual source namespace metadata.
+        const ids=new Set<string>();
+        for(const row of rendered.links){
+            const ns=p.namespaces[String(row.ns)];
+            if(!ns||!['wikibase-item','wikibase-property','wikibase-lexeme'].includes(String(ns.defaultcontentmodel)))continue;
+            const id=idForTitle(row.title,ns);
+            if(id&&!p.site.entities![id])ids.add(id);
+        }
+        if(ids.size>targetEntityBudget)limitations.push('rendered source entity lookup capped');
+        await getEntities(source,p,[...ids].slice(0,targetEntityBudget),ask);
+        // Definitions missing from the bounded initial property list are looked
+        // up only if referenced in captured source claims.
+        const missing=new Set<string>();
+        for(const e of Object.values(p.site.entities!))for(const property of Object.keys(obj(e.claims))){
+            if(/^P[1-9]\d*$/.test(property)&&!p.site.entities![property])missing.add(property);
+        }
+        if(missing.size>targetEntityBudget)limitations.push('referenced source property lookup capped');
+        await getEntities(source,p,[...missing].slice(0,targetEntityBudget),ask);
+        manifestReview=await detectFormatterRoles(source,p,ask,limitations);
+    }
+    if(modes.communityLinks)await capturePageSources(source,p,ask,limitations);
+
+    const hosts=referencedHosts(p.site);
+    const matching=registry.filter(s=>s.id!==source.id&&hosts.has(new URL(s.baseUrl).hostname));
+    if(matching.length>targetSiteBudget)limitations.push('candidate target site budget reached');
+    const targets:LinkSite[]=[];
+    for(const target of matching.slice(0,targetSiteBudget)){
+        try{
+            const targetProfile=await profile(target,ask);
+            const preliminary=auditWikiLinks({sites:[p.site,{...targetProfile.site,scan:false}]});
+            const targetIds=[...new Set(preliminary.links.flatMap(row=>row.target.site===target.id&&
+                row.target.entity&&idPattern.test(row.target.entity)?[row.target.entity]:[]))];
+            if(targetIds.length>targetEntityBudget)limitations.push('target entity budget reached ('+target.id+')');
+            await getEntities(target,targetProfile,targetIds.slice(0,targetEntityBudget),ask);
+            targets.push({...targetProfile.site,scan:false});
+        }catch(error){
+            limitations.push('target '+target.id+' not verified: '+safeReason(error));
+        }
+    }
+    // Always sampled: rendered links cannot expose every hidden claim or
+    // every non-rendering formatter, even when an exturlusage cursor ends.
+    limitations.push('bounded property/HTTPS rendered sample; no complete claim census');
+    return {source:p.site,targets,complete:false,limitations,checked:new Date().toISOString(),manifestReview};
+}
