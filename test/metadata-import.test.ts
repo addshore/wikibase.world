@@ -482,3 +482,75 @@ test('malformed, unsafe, missing, ambiguous and different-path main-page claims 
         assert.equal(audit(f.first).results[0].outcome, 'review-link');
     }
 });
+
+test('write failure emits bounded stage, counts and diagnostics then stops without retry', async () => {
+    for (const scenario of [
+        { stage: 'write-request', error: Object.assign(Error('SECRET message'), { status: 429, headers: new Headers({ 'Retry-After': '31', Authorization: 'SECRET' }), context: { body: 'SECRET' } }), expected: { httpStatus: 429, retryAfterSeconds: 31 } },
+        { stage: 'write-request', error: Object.assign(Error('SECRET response'), { name: 'maxlag', statusCode: 500, body: { error: { code: 'maxlag', lag: 9.1, info: 'SECRET' } } }), expected: { mediawikiCode: 'maxlag', libraryStatus: 500, maxlagSeconds: 9.1 } },
+        { stage: 'write-request', error: Object.assign(Error('https://SECRET'), { name: 'SECRET', statusCode: 'SECRET', headers: { 'retry-after': 'SECRET' }, body: { error: { code: 'SECRET' } } }), expected: {} },
+        { stage: 'pre-write-revision-check', error: Object.assign(new TypeError('SECRET'), { cause: { code: 'ECONNRESET' } }), expected: { networkCode: 'ECONNRESET' } },
+        { stage: 'readback-confirmation', error: new Error('SECRET'), expected: { reportedRevision: 124 } },
+    ]) {
+        const f = fixture();
+        const progress: string[] = [];
+        let attempts = 0;
+        const deps = { ...f.deps, progress: (m: string) => progress.push(m),
+            current: async () => { if (scenario.stage === 'pre-write-revision-check') throw scenario.error; return true; },
+            write: async () => { attempts++; if (scenario.stage === 'write-request') throw scenario.error; return 124; },
+            confirm: async () => { if (scenario.stage === 'readback-confirmation') throw scenario.error; },
+        };
+        await assert.rejects(runMetadataImport(parseImportArgs(['--write','--pairs=Q5:13']), deps), /write failure/);
+        const failure = f.emitted.find(r => r.action === 'write-failed')!;
+        assert.ok(failure);
+        assert.equal(failure.item,'Q5'); assert.equal(failure.id,'13'); assert.equal(failure.stage,scenario.stage);
+        assert.equal(failure.baseRevision,123); assert.equal(failure.linked,0); assert.equal(failure.checked,1); assert.equal(failure.unprocessed,0);
+        for (const [k,v] of Object.entries(scenario.expected)) assert.equal(failure[k],v);
+        assert.equal(attempts, scenario.stage === 'pre-write-revision-check' ? 0 : 1);
+        assert.equal(f.emitted.filter(r=>r.action==='linked').length,0);
+        assert.equal(f.emitted.at(-1)?.action,'run-incomplete');
+        assert.ok(progress.some(m=>m.includes('write-failed')));
+        assert.ok(!JSON.stringify([f.emitted, progress]).includes('SECRET'));
+    }
+});
+
+test('readback diagnostics preserve HTTP and revision mismatches without body data', async () => {
+    const { confirmMetadataLink } = await import('../src/rewrite/metadata-link-write.js');
+    const { describeWriteError } = await import('../src/rewrite/metadata-write-diagnostics.js');
+    const pair = { item: 'Q5', id: '13' };
+    const check = async (response: Response, expected: Record<string,unknown>) => {
+        await assert.rejects(confirmMetadataLink(pair,124,async ()=> response), (error: unknown) => {
+            const diag = describeWriteError(error);
+            for (const [k,v] of Object.entries(expected)) assert.equal(diag[k],v);
+            assert.ok(!JSON.stringify(diag).includes('SECRET'));
+            return true;
+        });
+    };
+    await check(new Response('SECRET',{status:429,headers:{'Retry-After':'90'}}),{httpStatus:429,retryAfterSeconds:90});
+    await check(Response.json({entities:{Q5:{id:'Q5',lastrevid:125,claims:{}}},password:'SECRET'}),{httpStatus:200,classification:'readback-mismatch',observedRevision:125});
+    await check(Response.json({error:{code:'maxlag',lag:11,info:'SECRET'}}),{httpStatus:200,classification:'mediawiki-api',mediawikiCode:'maxlag',maxlagSeconds:11});
+});
+
+test('failure summary distinguishes confirmed, held, failed and unprocessed pairs', async () => {
+    const f = fixture();
+    for (let i=6; i<=8; i++) {
+        const site = 'https://candidate-' + i + '.wikibase.cloud';
+        const item = structuredClone(f.first.world[0]);
+        item.id = 'Q'+i;
+        item.claims.P1 = [claim('url',site)];
+        item.claims.P49 = [claim('url',site+'/wiki/Main_Page')];
+        item.claims.P54 = [claim('external-id',String(i+1000))];
+        f.first.world.push(item);
+        f.second.world.push(structuredClone(item));
+        f.first.cloud.push({ id:String(i+1000),url:site });
+        f.first.metadata.listed.push(record(String(i+10000),site));
+    }
+    const attempted: string[] = [];
+    await assert.rejects(runMetadataImport(parseImportArgs(['--limit=all','--write']), {
+        ...f.deps,
+        verify: async site => site.includes('candidate-6.') ? undefined : new URL('/wiki/Main_Page',site).href,
+        write: async (pair,revision) => { attempted.push(pair.item); if (pair.item==='Q7') throw Error('lost response'); return revision+1; },
+    }), /write failure/);
+    assert.deepEqual(attempted,['Q5','Q7']);
+    const row=f.emitted.find(r=>r.action==='write-failed')!;
+    assert.deepEqual([row.selected,row.checked,row.linked,row.held,row.unprocessed],[4,3,1,1,1]);
+});

@@ -1,6 +1,7 @@
 import { planMetadataImport, knownIds, type Inputs } from './metadata-import.js';
 import { MetadataReadError } from './sources/metadata.js';
 import { sameMainPageUrl, validCloudMainPage, MetadataSiteRateLimit } from './metadata-verify.js';
+import { describeWriteError } from './metadata-write-diagnostics.js';
 import type { World } from './sources/metadata-registry.js';
 
 export type Pair = { item: string; id: string };
@@ -171,17 +172,35 @@ export async function runMetadataImport(options: ImportOptions, deps: Dependenci
             deps.emit({ ...row, action: 'verified-link', verifiedMainPage: page });
             if (options.write) {
                 const pair = { item: row.item!, id: row.id };
-                if (!await deps.current!(pair, row.revision!)) {
-                    held++;
-                    deps.emit({ ...pair, action: 'review-registry-changed', reason: 'target-revision-changed' });
-                } else {
-                    deps.emit({ action: 'attempting-link', ...pair, baseRevision: row.revision });
-                    const revision = await deps.write!(pair, row.revision!);
-                    deps.emit({ action: 'write-reported', ...pair, revision });
-                    await deps.confirm!(pair, revision);
-                    deps.emit({ action: 'linked', ...pair, revision });
-                    confirmed.set(pair.item, revision);
-                    linked++;
+                let stage = 'pre-write-revision-check';
+                let revision: number | undefined;
+                try {
+                    if (!await deps.current!(pair, row.revision!)) {
+                        held++;
+                        deps.emit({ ...pair, action: 'review-registry-changed', reason: 'target-revision-changed' });
+                    } else {
+                        deps.emit({ action: 'attempting-link', ...pair, baseRevision: row.revision });
+                        stage = 'write-request';
+                        revision = await deps.write!(pair, row.revision!);
+                        deps.emit({ action: 'write-reported', ...pair, revision });
+                        stage = 'readback-confirmation';
+                        await deps.confirm!(pair, revision);
+                        deps.emit({ action: 'linked', ...pair, revision });
+                        confirmed.set(pair.item, revision);
+                        linked++;
+                    }
+                } catch (error) {
+                    const diagnostic = describeWriteError(error);
+                    const nextStep = stage === 'pre-write-revision-check' ? 'No write attempted for this pair; inspect artifact and rerun' :
+                        'Write may have succeeded; inspect item history and current P53 before rerunning. No automatic write retries.';
+                    const failure = { action: 'write-failed', ...pair, stage, baseRevision: row.revision,
+                        ...(revision !== undefined && { reportedRevision: revision }), ...diagnostic,
+                        selected: selected.length, checked, linked, held, unprocessed: selected.length - checked, nextStep };
+                    deps.emit(failure);
+                    progress('Metadata import stopped: ' + JSON.stringify(failure));
+                    deps.emit({ action: 'run-incomplete', reason: 'write-failed', selected: selected.length,
+                        checked, linked, held, unprocessed: selected.length - checked, elapsedMs: now() - started });
+                    throw new MetadataReadError('Metadata import incomplete: write failure; inspect artifact and item history before rerunning');
                 }
             }
         }
