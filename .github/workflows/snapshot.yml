@@ -12,7 +12,7 @@ on:
         default: 'all'
         type: string
       write:
-        description: "Write edits (off = dry run): update software and statistics"
+        description: "Write edits (off = dry run): software, stats and entity types"
         required: false
         default: false
         type: boolean
