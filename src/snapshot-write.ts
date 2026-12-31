@@ -9,8 +9,8 @@ type RawClaim = {
     mainsnak: {
         snaktype: 'value';
         property: string;
-        datatype: 'string' | 'quantity';
-        datavalue: { type: 'string' | 'quantity'; value: string | { amount: string; unit: '1' } };
+        datatype: 'string' | 'quantity' | 'wikibase-item';
+        datavalue: { type: 'string' | 'quantity' | 'wikibase-entityid'; value: string | { amount: string; unit: '1' } | { id: string; 'entity-type': 'item'; 'numeric-id': number } };
     };
 };
 const stringProperties = new Set(['P57', 'P68', 'P69', 'P70']);
@@ -22,6 +22,15 @@ export function prepareSnapshotWrite(target: TargetWiki, observed: Observed): { 
     for (const change of changes) {
         if (change.action !== 'add' && change.action !== 'update') continue;
         const { property, observed: value } = change;
+        if (property === 'P12') {
+            for (const id of change.addValues ?? []) {
+                claims.push({ type: 'statement', rank: 'normal', mainsnak: {
+                    snaktype: 'value', property, datatype: 'wikibase-item',
+                    datavalue: { type: 'wikibase-entityid', value: { id, 'entity-type': 'item', 'numeric-id': Number(id.slice(1)) } },
+                } });
+            }
+            continue;
+        }
         const datatype = stringProperties.has(property) ? 'string' : 'quantity';
         if ((datatype === 'string' && typeof value !== 'string') ||
             (datatype === 'quantity' && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0))) {
@@ -58,6 +67,16 @@ export function prepareSnapshotWrite(target: TargetWiki, observed: Observed): { 
     return { changes, claims };
 }
 
+/** Keep the snapshot's existing-claim-only policy for scalar values;
+ * explicit positive P12 support is the sole append-only exception. */
+export function selectSnapshotWriteClaims(plan: ReturnType<typeof prepareSnapshotWrite>): RawClaim[] {
+    for (const change of plan.changes.filter(change => change.action === 'add' && change.property !== 'P12')) {
+        change.action = 'review';
+        change.reason = 'Existing claims only; missing statements need review';
+    }
+    return plan.claims.filter(claim => claim.id || claim.mainsnak.property === 'P12');
+}
+
 export async function verifySnapshotRevision(api: URL, target: TargetWiki, fetchImpl: typeof fetch = globalThis.fetch, sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))): Promise<void> {
     const check = () => fetchImpl(api, { signal: AbortSignal.timeout(25_000), headers: { 'User-Agent': 'WikibaseWorld-Addbot-Snapshot/1.0 (https://github.com/addshore/wikibase.world)' } });
     let before = await check();
@@ -76,7 +95,7 @@ export async function verifySnapshotRevision(api: URL, target: TargetWiki, fetch
 
 export function createSnapshotWriter(username: string, password: string, instance = 'https://wikibase.world', wgScriptPath = 'w') {
     if (!username || !password) throw new Error('Missing snapshot write credentials');
-    const edit = WBEdit({ instance, wgScriptPath, credentials: { username, password }, bot: true, maxlag: 5,
+    const edit = WBEdit({ instance, wgScriptPath, credentials: { username, password }, bot: true, maxlag: 5, autoRetry: false,
         userAgent: 'WikibaseWorld-Addbot-Snapshot/1.0 (https://github.com/addshore/wikibase.world)' });
     return async (target: TargetWiki, claims: RawClaim[]) => {
         if (!claims.length) return { written: 0, revision: target.lastrevid };
@@ -92,7 +111,7 @@ export function createSnapshotWriter(username: string, password: string, instanc
             rawMode: true,
             baserevid: target.lastrevid,
             claims,
-        }, { summary: 'Update current software and statistics from the wiki Action API (snapshot)' });
+        }, { summary: 'Update software, statistics and supported entity types from the wiki Action API (snapshot)' });
         if (response.success !== 1 || response.entity?.id !== target.id || !response.entity.lastrevid) {
             throw new Error('Did not receive a confirmed entity revision; check history before retrying');
         }

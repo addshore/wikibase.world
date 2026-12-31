@@ -1,6 +1,6 @@
 # Addbot Wikibase snapshots
 
-Collect current Wikibase software and statistics. Dry-run is the default; explicitly enabled writes update existing snapshot claims on all eligible Wikibases or selected items.
+Collect current Wikibase software, statistics and supported entity types. Dry-run is the default; explicitly enabled writes update existing scalar snapshot claims and append confirmed missing supported types on all eligible Wikibases or selected items.
 This job is independent of the legacy scripts and general synchronizer.
 
 - [GitHub Actions definition](../.github/workflows/snapshot.yml) and [workflow runs](https://github.com/addshore/wikibase.world/actions/workflows/snapshot.yml)
@@ -8,6 +8,7 @@ This job is independent of the legacy scripts and general synchronizer.
 
 | Property | Source field |
 | --- | --- |
+| [P12 – supported entity types](https://wikibase.world/wiki/Property:P12) | siteinfo namespaces.defaultcontentmodel; append missing positively observed types only |
 | [P57 – MediaWiki version](https://wikibase.world/wiki/Property:P57) | siteinfo general.generator |
 | [P58 – number of properties](https://wikibase.world/wiki/Property:P58) | allpages in the property namespace |
 | [P59 – number of edits](https://wikibase.world/wiki/Property:P59) | siteinfo statistics.edits |
@@ -39,6 +40,17 @@ into a single API request. Remaining property pages are paginated up to
 50,000; partial counts are omitted. If no recent creation is available, it
 tries the creation log. Latest creation is a useful heuristic for highest ID;
 lower estimates are flagged rather than replacing the previous high-water mark.
+P12 is inferred only from explicit namespace default content models
+(`wikibase-item` → Item/Q51, `wikibase-property` → Property/Q52,
+`wikibase-lexeme` → Lexeme/Q53, `EntitySchema` → EntitySchema/Q136).
+Namespace names or numbers do not establish support. Malformed namespace
+responses or duplicate recognised models make P12 unavailable; unknown
+models are ignored, and absence is never evidence a previously recorded
+type is unsupported. No extra API request is needed. Distinct normal
+item-valued P12 claims (including other types and existing references) are
+preserved, and only missing confirmed IDs are appended. Duplicate,
+qualified, conflicting, non-value, malformed or non-normal-rank claims
+are review-only. P12 makes no changes to other claims.
 Numeric snapshot claims retain the legacy logarithmic update threshold
 (Math.abs(log10(observed) - log10(current)) >= 0.5, roughly a 3.16-fold
 change). Zero/non-zero transitions are updated, except that lower P67
@@ -50,8 +62,8 @@ with a reason in the JSONL output.
 
 JSON lines report observed values, API location, request count, elapsed time,
 and planned additions/updates, unchanged values, review cases and unavailable
-fields. Multiple, qualified, sourced or non-normal-rank claims are flagged
-rather than replaced. No claims are deleted. A failed scrape is not evidence
+fields. Multiple, qualified, sourced or non-normal-rank scalar claims are flagged
+rather than replaced. P12 is handled as an append-only set as described above. No claims are deleted. A failed scrape is not evidence
 that a wiki has permanently closed.
 
 The Action runs on main every Monday at 03:00 UK local time
@@ -70,9 +82,8 @@ concurrently; writes are serial and paced.
 The write step uses the existing Actions secrets `WORLD_USERNAME` and
 `WORLD_PASSWORD` as Addbot, only against Wikibase World. It updates existing
 ordinary statements in one atomic edit per item, with a fresh revision
-check and `baserevid` to detect competing edits. It does not add or delete
-claims or overwrite sourced, qualified, multi-value, non-normal-rank or
-unusual quantity claims. Unreachable wikis are skipped. An uncertain
+check and `baserevid` to detect competing edits. It does not add scalar claims or delete claims or overwrite sourced, qualified, multi-value, non-normal-rank or
+unusual quantity claims. P12 is the only additive exception: append positively observed missing entity types without replacing any existing claim. Automatic POST retries are disabled to avoid duplicating a claim after a lost write response. Unreachable wikis are skipped. An uncertain
 write stops the run; inspect history before rerunning. No credentials are
 provided to pull requests or read-only runs.
 

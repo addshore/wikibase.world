@@ -11,8 +11,8 @@ const claims = { P3: [claim({ id: 'Q10' })], P1: [claim('https://wiki.example/')
 const respond = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 
 describe('standalone snapshot', () => {
-    it('maps all eight fields and preserves zero counts', () => {
-        assert.deepEqual(parseSiteinfo(fixture), { values: { P57: '1.43.9', P68: '8.4.0', P69: 'mysql', P70: '10.11', P59: 250, P60: 5, P61: 0, P62: 10 }, itemNamespace: 120, propertyNamespace: 122 });
+    it('maps siteinfo values and explicit entity types and preserves zero counts', () => {
+        assert.deepEqual(parseSiteinfo(fixture), { values: { P12: ['Q51','Q52'], P57: '1.43.9', P68: '8.4.0', P69: 'mysql', P70: '10.11', P59: 250, P60: 5, P61: 0, P62: 10 }, itemNamespace: 120, propertyNamespace: 122 });
         assert.equal(parseSiteinfo({ statistics: { edits: -1, pages: 'NaN' } }).values.P59, undefined);
     });
     it('prefers a recorded script path', () => {
@@ -28,6 +28,7 @@ describe('standalone snapshot', () => {
             return respond({ query: { allpages: [{ title: 'Property:P2' }] } });
         };
         const result = await scrapeSnapshot('https://wiki.example/', fetcher);
+        assert.deepEqual(result.values.P12, ['Q51','Q52']);
         assert.equal(result.values.P58, 2); assert.equal(result.values.P67, 42);
         assert.equal(seen.length, 3);
         assert.equal(seen[1].searchParams.get('list'), 'allpages|recentchanges');
@@ -102,7 +103,7 @@ describe('standalone snapshot', () => {
     });
     it('reports additions, exact matches, changes and protected/historical claims separately', () => {
         const result = planSnapshot({ ...claims, P58: [claim({ amount: '+5', unit: '1' })], P59: [claim({ amount: '+4' }, { references: [{}] })], P60: [claim(3), claim(4)], P67: [claim({ amount: '+100' })] }, { P57: '1.43.9', P58: 5, P59: 10, P60: 10, P62: 1, P67: 99 });
-        assert.deepEqual(Object.fromEntries(result.map(r => [r.property, r.action])), { P57:'update', P58:'same', P59:'review', P60:'review', P61:'unavailable', P62:'add', P67:'review', P68:'unavailable', P69:'unavailable', P70:'unavailable' });
+        assert.deepEqual(Object.fromEntries(result.map(r => [r.property, r.action])), { P12:'unavailable', P57:'update', P58:'same', P59:'review', P60:'review', P61:'unavailable', P62:'add', P67:'review', P68:'unavailable', P69:'unavailable', P70:'unavailable' });
     });
 });
 
@@ -135,5 +136,29 @@ describe('public snapshot network', () => {
         for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) assert.equal(isPublicAddress(ip), true, ip);
         for (const url of ['http://127.0.0.1/', 'http://[::1]/', 'http://localhost/', 'https://wiki.example:8080/', 'https://user:pwd@wiki.example/']) assert.throws(() => validateSnapshotUrl(new URL(url)));
         assert.doesNotThrow(() => validateSnapshotUrl(new URL('https://wiki.example/')));
+    });
+});
+
+describe('supported entity types from explicit namespace content models', () => {
+    it('maps Item, Property, Lexeme and EntitySchema regardless of namespace number or name', () => {
+        const namespaces = {
+            '100': { id: 100, canonical: 'Not an item', defaultcontentmodel: 'wikibase-item' },
+            '104': { id: 104, canonical: 'Unrelated', defaultcontentmodel: 'wikibase-property' },
+            '108': { id: 108, canonical: 'Unrelated', defaultcontentmodel: 'wikibase-lexeme' },
+            '110': { id: 110, canonical: 'Unrelated', defaultcontentmodel: 'EntitySchema' },
+            '112': { id: 112, canonical: 'Item', defaultcontentmodel: 'wikitext' },
+            '114': { id: 114, canonical: 'Other type', defaultcontentmodel: 'wikibase-mediainfo' },
+        };
+        assert.deepEqual(parseSiteinfo({ namespaces }).values.P12, ['Q51','Q52','Q53','Q136']);
+        assert.equal(parseSiteinfo({ namespaces: { '120': { id: 120, canonical: 'Item', defaultcontentmodel: 'wikitext' } } }).values.P12, undefined);
+    });
+    it('omits P12 for malformed, partially inconsistent or duplicate source evidence', () => {
+        for (const namespaces of [
+            null, [], {}, { '120': { id: 122, defaultcontentmodel: 'wikibase-item' } },
+            { '120': { id: 120, defaultcontentmodel: 'wikibase-item' }, '124': { id: 124, defaultcontentmodel: 'wikibase-item' } },
+            { '120': { id: 120, defaultcontentmodel: 'wikibase-item' }, '122': { id: 122, defaultcontentmodel: null } },
+            { '120': { id: 120, defaultcontentmodel: 'wikibase-item' }, '122': null },
+            { '-2': { id: -2, defaultcontentmodel: 'wikibase-item' } },
+        ]) assert.equal(parseSiteinfo({ namespaces }).values.P12, undefined, JSON.stringify(namespaces));
     });
 });

@@ -1,13 +1,22 @@
 /** Read-only snapshot collection. This never authenticates or writes to a wiki. */
-export const SNAPSHOT_PROPERTIES = ['P57', 'P58', 'P59', 'P60', 'P61', 'P62', 'P67', 'P68', 'P69', 'P70'] as const;
+export const SNAPSHOT_PROPERTIES = ['P12', 'P57', 'P58', 'P59', 'P60', 'P61', 'P62', 'P67', 'P68', 'P69', 'P70'] as const;
 type SnapshotProperty = typeof SNAPSHOT_PROPERTIES[number];
-type Snapshot = Partial<Record<SnapshotProperty, string | number>>;
+type ScalarSnapshotProperty = Exclude<SnapshotProperty, 'P12'>;
+export const ENTITY_TYPES = {
+    'wikibase-item': 'Q51',
+    'wikibase-property': 'Q52',
+    'wikibase-lexeme': 'Q53',
+    EntitySchema: 'Q136',
+} as const;
+type EntityTypeId = typeof ENTITY_TYPES[keyof typeof ENTITY_TYPES];
+const ENTITY_TYPE_IDS = Object.values(ENTITY_TYPES);
+type Snapshot = Partial<Record<ScalarSnapshotProperty, string | number>> & { P12?: EntityTypeId[] };
 type Claim = {
     id?: string;
     rank?: string;
     qualifiers?: Record<string, unknown>;
     references?: unknown[];
-    mainsnak?: { snaktype?: string; datatype?: string; datavalue?: { value?: unknown } };
+    mainsnak?: { property?: string; snaktype?: string; datatype?: string; datavalue?: { type?: string; value?: unknown } };
 };
 type Claims = Record<string, Claim[]>;
 export interface TargetWiki { id: string; site: string; claims: Claims; lastrevid?: number }
@@ -44,10 +53,35 @@ function count(value: unknown): number | undefined {
     return Number.isSafeInteger(number) && number >= 0 ? number : undefined;
 }
 
+/** Only explicit namespace default content models establish positive support.
+ * Unknown models are ignored (not evidence of absence); malformed namespace
+ * records, duplicate IDs or repeated recognised models make P12 unavailable. */
+function parseEntityTypes(namespaces: unknown): EntityTypeId[] | undefined {
+    if (!namespaces || typeof namespaces !== 'object' || Array.isArray(namespaces)) return undefined;
+    const entries = Object.entries(namespaces);
+    if (!entries.length) return undefined;
+    const ids = new Set<number>();
+    const models = new Set<EntityTypeId>();
+    for (const [key, value] of entries) {
+        const ns = record(value);
+        if (typeof ns.id !== 'number' || !Number.isSafeInteger(ns.id) || String(ns.id) !== key || ids.has(ns.id) ||
+            (ns.defaultcontentmodel !== undefined && (typeof ns.defaultcontentmodel !== 'string' || !ns.defaultcontentmodel.trim()))) return undefined;
+        ids.add(ns.id);
+        if (typeof ns.defaultcontentmodel === 'string' && Object.hasOwn(ENTITY_TYPES, ns.defaultcontentmodel)) {
+            const model = ENTITY_TYPES[ns.defaultcontentmodel as keyof typeof ENTITY_TYPES];
+            if (ns.id < 0 || models.has(model)) return undefined;
+            models.add(model);
+        }
+    }
+    return models.size ? ENTITY_TYPE_IDS.filter(id => models.has(id)) : undefined;
+}
+
 export function parseSiteinfo(query: Record<string, unknown>): { values: Snapshot; itemNamespace?: number; propertyNamespace?: number } {
     const general = record(query.general);
     const statistics = record(query.statistics);
     const values: Snapshot = {};
+    const entityTypes = parseEntityTypes(query.namespaces);
+    if (entityTypes) values.P12 = entityTypes;
     const version = text(general.generator)?.match(/^MediaWiki\s+(.+)$/)?.[1];
     if (version) values.P57 = version;
     for (const [property, key] of [['P68', 'phpversion'], ['P69', 'dbtype'], ['P70', 'dbversion']] as const) {
@@ -94,7 +128,7 @@ export function apiCandidates(site: string): URL[] {
     return [...candidates].map(p => new URL(p, base.origin));
 }
 
-/** Collect all eight siteinfo values, then property count and newest creation ID. */
+/** Collect siteinfo values and supported types, then property count and newest creation ID. */
 export async function scrapeSnapshot(site: string, fetchImpl: typeof fetch = globalThis.fetch): Promise<{ api: string; values: Snapshot; warnings: string[]; requests: number; elapsedMs: number }> {
     const started = Date.now();
     let requests = 0;
@@ -119,6 +153,7 @@ export async function scrapeSnapshot(site: string, fetchImpl: typeof fetch = glo
     if (!api || !parsed) throw new Error(`No working Wikibase API (${failures.join('; ')})`);
     const { values, itemNamespace, propertyNamespace } = parsed;
     const warnings: string[] = [];
+    if (!values.P12) warnings.push('P12 supported entity types unavailable: no unambiguous explicit namespace default content models');
     // Combine the first property page and a recent item creation in a single GET.
     // The creation log is a fallback for quiet sites; not every wiki enables it.
     const metricParams: Query = {};
@@ -224,9 +259,40 @@ export async function loadTargets(api: URL, ids: string[], fetchImpl: typeof fet
     return targets;
 }
 
-export interface SnapshotChange { property: SnapshotProperty; current?: unknown; observed?: string | number; action: 'add' | 'update' | 'same' | 'review' | 'unavailable'; reason?: string }
+export interface SnapshotChange { property: SnapshotProperty; current?: unknown; observed?: string | number | EntityTypeId[]; addValues?: EntityTypeId[]; action: 'add' | 'update' | 'same' | 'review' | 'unavailable'; reason?: string }
+/** Set reconciliation is append-only. Existing valid other type IDs and
+ * references stay untouched. Any qualified, non-normal, non-value, malformed
+ * or duplicate snak is review-only, even if it describes another type. */
+function planEntityTypes(existing: Claim[], observed: Snapshot['P12']): SnapshotChange {
+    const current = Array.isArray(existing) ? existing.map(c => c && valueOf(c)) : existing;
+    const base: SnapshotChange = { property: 'P12', observed, current, action: 'review' };
+    if (observed === undefined) return { ...base, action: 'unavailable' };
+    if (!Array.isArray(observed) || !observed.length || new Set(observed).size !== observed.length ||
+        observed.some(id => !ENTITY_TYPE_IDS.includes(id))) return { ...base, reason: 'Invalid or ambiguous observed entity types' };
+    const ids: string[] = [];
+    if (!Array.isArray(existing)) return { ...base, reason: 'Malformed existing P12 statements; preserve them' };
+    for (const claim of existing) {
+        if (!claim || typeof claim !== 'object') return { ...base, reason: 'Malformed existing P12 statements; preserve them' };
+        const snak = claim.mainsnak;
+        const value = record(valueOf(claim));
+        const id = value.id;
+        if (claim.rank !== 'normal' || snak?.snaktype !== 'value' || snak.property !== 'P12' || snak.datatype !== 'wikibase-item' ||
+            snak.datavalue?.type !== 'wikibase-entityid' || (claim.qualifiers !== undefined &&
+                (claim.qualifiers === null || typeof claim.qualifiers !== 'object' || Array.isArray(claim.qualifiers) || Object.keys(claim.qualifiers).length)) ||
+            (claim.references !== undefined && !Array.isArray(claim.references)) ||
+            typeof id !== 'string' || !/^Q[1-9]\d*$/.test(id) || value['entity-type'] !== 'item' ||
+            !Number.isSafeInteger(value['numeric-id']) || value['numeric-id'] !== Number(id.slice(1)) || ids.includes(id)) {
+            return { ...base, reason: 'Ambiguous or protected existing P12 statements; preserve them' };
+        }
+        ids.push(id);
+    }
+    const addValues = observed.filter(id => !ids.includes(id));
+    return { ...base, current: ids, action: addValues.length ? 'add' : 'same', ...(addValues.length && { addValues }) };
+}
+
 export function planSnapshot(claims: Claims, observed: Snapshot): SnapshotChange[] {
     return SNAPSHOT_PROPERTIES.map(property => {
+        if (property === 'P12') return planEntityTypes(Object.hasOwn(claims, 'P12') ? claims.P12 : [], observed.P12);
         const value = observed[property];
         const existing = claims[property] ?? [];
         const current = existing.length === 1 ? valueOf(existing[0]) : existing.map(valueOf);
