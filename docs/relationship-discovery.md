@@ -43,6 +43,12 @@ linked pages or sending batches of linked IDs to the destination.
 - A current URL statement pointing at a Commons file, category or a MaRDI
   article is a **statement** link. A used, unambiguous formatter can also
   supply the URL. A formatter declaration alone is not a link.
+- Wikidata's exact `/prop/direct/P…` RDF predicate URLs are recognized
+  as a separate direct-property route only for the verified Q1 registry
+  entry, canonical siteinfo and property namespace. They count as link
+  evidence, not an assertion that two properties are equivalent. Canonical
+  HTTP and exact HTTPS twins count once; unknown RDF paths on other
+  installations do not qualify.
 - An independently authored ordinary page link is a **wiki-page** link,
   even when it points to an entity. A rendered URL on an entity does not
   become a second wiki-page link.
@@ -165,9 +171,20 @@ verifies canonical identity and base revisions, including any confirmed
 own previous edits and legacy redirects. Valid additions for a source item
 share one edit across both link types. Stale or duplicate targets are
 skipped independently. Short summaries name the destinations; longer ones
-give counts by type. Each statement includes its own P21 source
-evidence (a verified source Action API and captured page/entity
-identifier or revision) and P22 retrieval day, not a raw scraped URL.
+give counts by type. Each statement has its own dated reference:
+
+- P55 (links to Wikibase via statements): cite the source entity revision
+  via Special:PermanentLink. For a derived link, include the revision
+  of the property defining the formatter or target when available.
+- P79 (links to Wikibase via wiki pages): Special:LinkSearch on the source
+  wiki shows the destination hostname across schemes, filtered to the
+  observed source namespace. This is a live search, not a frozen result.
+- Reuse captured siteinfo and revisions. If the advertised article path
+  is unsupported or the source entity lacks a revision, use a fixed query
+  on the verified source Action API instead. Never copy scraped URLs.
+  Keep all P21 URLs together with one P22 retrieval day. Readback checks
+  the exact URL set including multiplicity, independent of order.
+
 No sample counts are stored as total counts. Each edit is read back,
 and unknown response or mismatch stops the run without blind retry.
 The artifact reports edit totals separately from statement totals and

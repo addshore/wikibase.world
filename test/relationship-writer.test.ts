@@ -351,3 +351,74 @@ test('missing, duplicated, mutated or extra claims stop the whole batch and leav
         assert.equal(f.edits.length,1);
     }
 });
+
+function refUrls(data:Record<string,unknown>,index:number){
+    const ref=obj(arr(obj(arr(data.claims)[index]).references)[0]);
+    return arr(obj(ref.snaks).P21).map(s=>obj(obj(s).datavalue).value);
+}
+
+test('cite both source and formatter revisions plus namespace-specific page search in the same edit',async()=>{
+    const f=fixture(), p=f.report.proposals[0];
+    p.articlePath='/site/wiki/$1';
+    Object.assign(p.evidence[0],{methods:['formatter-derived'],definitionRevision:456});
+    Object.assign(p.evidence[1],{sourceNamespace:4,sourceRevision:100});
+    const result=await applyForwardLinkPlans(f.report,[],f.deps);
+    assert.equal(result.written,2);
+    assert.deepEqual(refUrls(f.edits[0],0),[
+        'https://source.example/site/wiki/Special:PermanentLink/1234',
+        'https://source.example/site/wiki/Special:PermanentLink/456',
+    ]);
+    assert.deepEqual(refUrls(f.edits[0],1),[
+        'https://source.example/site/wiki/Special:LinkSearch?target=target.example&namespace=4&limit=100',
+    ]);
+});
+
+test('readback allows URL reordering, not missing, duplicate or extra references',async()=>{
+    for(const mode of ['reverse','missing','duplicate','extra']){
+        const f=fixture(), p=f.report.proposals[0];
+        p.articlePath='/wiki/$1';
+        Object.assign(p.evidence[0],{methods:['target-declaration-derived'],definitionRevision:456});
+        const result=await applyForwardLinkPlans(f.report,['Q2:P55:Q3'],{...f.deps,claims:async ids=>{
+            const fresh=await f.deps.claims(ids);
+            if(ids.length===1){
+                const ref=obj(arr(obj(arr(fresh[0].claims.P55)[0]).references)[0]);
+                const urls=arr(obj(ref.snaks).P21);
+                assert.equal(urls.length,2);
+                if(mode==='reverse')urls.reverse();
+                if(mode==='missing')urls.pop();
+                if(mode==='duplicate')urls[1]=urls[0];
+                if(mode==='extra')urls.push(urls[0]);
+            }
+            return fresh;
+        }});
+        assert.equal(result.stopped,mode!=='reverse');
+        assert.equal(result.written,mode==='reverse'?1:0);
+    }
+});
+
+test('unsafe article paths use fixed API references, never captured query strings',async()=>{
+    for(const path of ['//bad.example/$1','/index.php?title=$1','/wiki/../$1','/wiki/$1#secret']){
+        const f=fixture(),p=f.report.proposals[0];
+        p.articlePath=path;
+        delete p.evidence[0].sourceRevision;
+        const result=await applyForwardLinkPlans(f.report,[],f.deps);
+        assert.equal(result.written,2);
+        assert.deepEqual(refUrls(f.edits[0],0),['https://source.example/w/api.php?action=wbgetentities&ids=Q90&props=claims&format=json']);
+        assert.deepEqual(refUrls(f.edits[0],1),['https://source.example/w/api.php?action=query&pageids=100&prop=extlinks&ellimit=max&format=json']);
+    }
+});
+
+test('only verified Wikidata property IDs are accepted on the direct-property route',async()=>{
+    for(const targetEntity of ['P31','Q31']){
+        const f=fixture(),p=f.report.proposals[0];
+        f.world[1]=entity('Q1','https://www.wikidata.org',30);
+        p.target=p.forward.data!.target='Q1';
+        p.targetRoot='https://www.wikidata.org';
+        p.articlePath='/wiki/$1';
+        Object.assign(p.evidence[0],{targetRoute:'direct-property',targetEntity});
+        f.report.eligibleAllowlistKeys=['Q2:P55:Q1'];
+        const result=await applyForwardLinkPlans(f.report,[],f.deps);
+        assert.equal(result.written,targetEntity==='P31'?1:0);
+        if(targetEntity==='P31')assert.deepEqual(refUrls(f.edits[0],0),['https://source.example/wiki/Special:PermanentLink/1234']);
+    }
+});

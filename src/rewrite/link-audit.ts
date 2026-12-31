@@ -61,15 +61,15 @@ function profile(site: LinkSite): Profile {
     return { site, base, namespaces, valid, concept: validConcept, article, api };
 }
 export type LinkScheme='http'|'https';
-export interface Target { canonicalScheme?:LinkScheme; schemeVariant?:'verified'|'unverified'; kind: 'entity-iri' | 'entity-page' | 'page' | 'site-root' | 'site-path-candidate' | 'entity-shaped-candidate' | 'external' | 'ambiguous' | 'invalid'; site?: string; entity?: string; entityKind?: string; existence?: 'captured' | 'not-checked' | 'missing-captured' | 'redirect-captured'; evidence: string }
+export interface Target { canonicalScheme?:LinkScheme; schemeVariant?:'verified'|'unverified'; kind: 'entity-iri' | 'entity-page' | 'direct-property' | 'page' | 'site-root' | 'site-path-candidate' | 'entity-shaped-candidate' | 'external' | 'ambiguous' | 'invalid'; site?: string; entity?: string; entityKind?: string; existence?: 'captured' | 'not-checked' | 'missing-captured' | 'redirect-captured'; evidence: string }
 function hasModel(p: Profile, kind: string) { return [...p.namespaces.values()].some(n => n.kind === kind); }
-function targetEntity(p: Profile, kind: 'entity-iri'|'entity-page', id: string): Target {
+function targetEntity(p: Profile, kind: 'entity-iri'|'entity-page'|'direct-property', id: string): Target {
     const expected = idKind(id)!;
     const e = p.site.entities?.[id];
     const exists = !!e && e.id === id && e.type === expected && !Object.hasOwn(e,'missing') && !e.redirects &&
         p.namespaces.get(Number(e.ns))?.kind === expected;
     return { kind, site: p.site.id, entity: id, entityKind: expected, existence: exists ? 'captured' : e?.id===id&&Object.hasOwn(e,'missing')?'missing-captured':e?.redirects?'redirect-captured':'not-checked',
-        evidence: kind === 'entity-iri' ? 'advertised concept base URI and namespace content model' : 'advertised article path and namespace content model' };
+        evidence: kind === 'direct-property' ? 'canonical Wikidata direct-property predicate route and property namespace model' : kind === 'entity-iri' ? 'advertised concept base URI and namespace content model' : 'advertised article path and namespace content model' };
 }
 function scheme(u:URL):LinkScheme{return u.protocol==='http:'?'http':'https';}
 // Require a clean, exactly spelled opposite-scheme route: no credentials,
@@ -89,6 +89,19 @@ function withScheme(target:Target,canonical:URL,twin:boolean,siteRoutes=false):T
     })};
 }
 function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
+    // Wikidata's direct-property IRIs identify RDF predicates, not the
+    // property entity IRI itself. Recognise the precise upstream route as
+    // link evidence only; don't infer equivalent properties or invent other
+    // installations' RDF routes. Require verified canonical site identity.
+    const direct=u.pathname.match(/^\/prop\/direct\/(P[1-9]\d*)$/);
+    if(direct&&Number.isSafeInteger(Number(direct[1].slice(1)))&&
+        p.site.id==='Q1'&&p.valid&&p.base.href==='https://www.wikidata.org/'&&
+        p.api?.href==='https://www.wikidata.org/w/api.php'&&
+        (p.concept?.href==='http://www.wikidata.org/entity/'||p.concept?.href==='https://www.wikidata.org/entity/')&&
+        u.hostname==='www.wikidata.org'&&raw===u.href&&u.href===u.origin+u.pathname&&hasModel(p,'property')){
+        const canonical=new URL('/prop/direct/',p.concept.origin);
+        return withScheme(targetEntity(p,'direct-property',direct[1]),canonical,u.protocol!==canonical.protocol,p.siteRoutes);
+    }
     const conceptTwin=!!p.valid&&!!p.api&&!!p.concept&&exactSchemeTwin(raw,u,p.concept);
     if(p.concept&&((boundary(p.concept,u)&&u.origin===p.concept.origin)||conceptTwin)&&!u.search&&!u.hash&&u.href===u.origin+u.pathname){
         const id=u.pathname.slice(p.concept.pathname.length);
@@ -141,13 +154,13 @@ function resolveTarget(profiles: Profile[], raw: string): Target {
     if (!u) return {kind:'invalid',evidence:'not a clean HTTP(S) URL'};
     const matches = profiles.flatMap(p => {const t=targetInProfile(p,u,raw);return t?[{p,t}]:[];});
     if (!matches.length) return {kind:'external',evidence:'outside captured site profiles'};
-    const strongest = matches.filter(m=>m.t.kind==='entity-iri'||m.t.kind==='entity-page');
+    const strongest = matches.filter(m=>['entity-iri','entity-page','direct-property'].includes(m.t.kind));
     const considered = strongest.length ? strongest : matches.filter(m=>m.p.base.pathname.length===Math.max(...matches.map(x=>x.p.base.pathname.length)));
     if (new Set(considered.map(m=>m.p.site.id)).size !== 1) return {kind:'ambiguous',evidence:'multiple registry sites claim target route'};
     // Identical recorded roots cannot be disambiguated just because one has richer siteinfo.
     const chosen = considered[0];
     if (profiles.some(p=>p.site.id!==chosen.p.site.id&&(p.base.origin===chosen.p.base.origin||(chosen.t.schemeVariant&&p.base.hostname===chosen.p.base.hostname))&&p.base.pathname.replace(/\/$/,'')===chosen.p.base.pathname.replace(/\/$/,''))) return {kind:'ambiguous',evidence:'multiple registry items share the installation root'};
-    if(chosen.t.schemeVariant&&profiles.some(p=>p.site.id!==chosen.p.site.id&&p.base.hostname===u.hostname&&
+    if((chosen.t.schemeVariant||chosen.t.kind==='direct-property')&&profiles.some(p=>p.site.id!==chosen.p.site.id&&p.base.hostname===u.hostname&&
         boundary(new URL(p.base.pathname,u.origin),u)))return {kind:'ambiguous',evidence:'alternate scheme overlaps another recorded installation'};
     return chosen.t;
 }
@@ -172,7 +185,7 @@ function cleanEntityRoute(raw:string){
 function verifiedRouteKey(row:LinkRow,siteRoutes:boolean){
     const u=cleanEntityRoute(row.url);
     if(!u||!row.rawUrls.includes(row.url)||(!siteRoutes&&row.target.existence!=='captured')||!row.target.site||!row.target.entity||
-        !row.target.canonicalScheme||!['entity-iri','entity-page'].includes(row.target.kind))return undefined;
+        !row.target.canonicalScheme||!['entity-iri','entity-page','direct-property'].includes(row.target.kind))return undefined;
     return JSON.stringify([row.sourceSite,row.source.ns,row.source.title,row.source.pageid??null,
         row.target.site,row.target.entity,row.target.kind,u.host,u.pathname]);
 }
@@ -218,7 +231,7 @@ function schemeObservations(rows:LinkRow[],profiles:Profile[],deduplicatedRows:n
             if(!u||u.host!==primary.host||u.pathname!==primary.pathname)continue;
             const target=raw===row.url?row.target:resolveTarget(profiles,raw);
             if(target.site===row.target.site&&target.entity===row.target.entity&&
-                ['entity-iri','entity-page'].includes(target.kind))observed.add(scheme(u));
+                ['entity-iri','entity-page','direct-property'].includes(target.kind))observed.add(scheme(u));
         }
         const canonical=row.target.canonicalScheme;
         const alternate=[...observed].some(s=>s!==canonical);
@@ -338,7 +351,7 @@ export function formatterBackfillCandidates(source:LinkSite, targets:LinkSite[])
                 const expanded=expandFormatter(template.value,probe);
                 return expanded?[{url:expanded,target:resolveTarget(profiles,expanded)}]:[];
             });
-            const entityRoutes=alternatives.filter(a=>a.target.kind==='entity-iri'||a.target.kind==='entity-page');
+            const entityRoutes=alternatives.filter(a=>['entity-iri','entity-page','direct-property'].includes(a.target.kind));
             const allSites=new Set(alternatives.map(a=>a.target.site??a.url));
             const allEntities=new Set(entityRoutes.map(a=>a.target.site+'|'+a.target.entity));
             if(allSites.size!==1||allEntities.size!==1)continue;
@@ -359,7 +372,7 @@ function classifyTarget(target:Target,siteRoutes:boolean) {
     if(!siteRoutes&&target.existence==='missing-captured')return 'missing-entity';
     if(!siteRoutes&&target.existence==='redirect-captured')return 'redirect-unresolved';
     if(target.schemeVariant==='unverified')return 'candidate-only';
-    if(['entity-iri','entity-page','page','site-root'].includes(target.kind))return 'specific-route';
+    if(['entity-iri','entity-page','direct-property','page','site-root'].includes(target.kind))return 'specific-route';
     return target.kind==='external'?'external-url':'candidate-only';
 }
 
@@ -441,8 +454,8 @@ export function auditWikiLinks(input:LinkAuditInput,scope:'entity'|'site'='entit
                     alternatives.push({url:expanded,target:resolveTarget(profiles,expanded),template:declaredTarget.value,roleEvidence:declaredTarget.evidence});
                 }
                 const distinct=[...new Map(alternatives.map(a=>[a.url,a])).values()];
-                const entities=distinct.filter(a=>['entity-iri','entity-page'].includes(a.target.kind));
-                const valid=distinct.filter(a=>['entity-iri','entity-page','page','site-root'].includes(a.target.kind));
+                const entities=distinct.filter(a=>['entity-iri','entity-page','direct-property'].includes(a.target.kind));
+                const valid=distinct.filter(a=>['entity-iri','entity-page','direct-property','page','site-root'].includes(a.target.kind));
                 const sites=new Set(distinct.map(a=>a.target.site??a.url));
                 const entityIds=new Set(entities.map(a=>a.target.site+'|'+a.target.entity));
                 if(!distinct.length||sites.size>1||entityIds.size>1||(!entities.length&&valid.length>1)){
