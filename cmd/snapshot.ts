@@ -47,7 +47,8 @@ export async function runSnapshotCli(argv: string[], fixture?: { fetch: typeof f
                 const snapshot = result.value;
                 const plan = prepareSnapshotWrite(target, snapshot.values);
                 try {
-                    const edit = writer ? await writer(target, selectSnapshotWriteClaims(plan)) : undefined;
+                    const claims = selectSnapshotWriteClaims(plan);
+                    const edit = writer ? await writer(target, claims) : undefined;
                     successes++;
                     if (edit?.written) written++;
                     console.log(JSON.stringify({ id: target.id, site: target.site, status: 'ok', ...snapshot, changes: plan.changes, ...(edit && { result: edit }) }));

@@ -294,7 +294,10 @@ export function planSnapshot(claims: Claims, observed: Snapshot): SnapshotChange
     return SNAPSHOT_PROPERTIES.map(property => {
         if (property === 'P12') return planEntityTypes(Object.hasOwn(claims, 'P12') ? claims.P12 : [], observed.P12);
         const value = observed[property];
-        const existing = claims[property] ?? [];
+        const existing = Object.hasOwn(claims, property) ? claims[property] : [];
+        if (!Array.isArray(existing) || existing.some(c => !c || typeof c !== 'object')) {
+            return { property, observed: value, action: 'review', reason: 'Malformed existing statements' };
+        }
         const current = existing.length === 1 ? valueOf(existing[0]) : existing.map(valueOf);
         const base = { property, current, observed: value };
         if (value === undefined) return { ...base, action: 'unavailable' };

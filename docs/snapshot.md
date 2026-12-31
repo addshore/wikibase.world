@@ -1,6 +1,6 @@
 # Addbot Wikibase snapshots
 
-Collect current Wikibase software, statistics and supported entity types. Dry-run is the default; explicitly enabled writes update existing scalar snapshot claims and append confirmed missing supported types on all eligible Wikibases or selected items.
+Collect current Wikibase software, statistics and supported entity types. Dry-run is the default; explicitly enabled writes add or update software, update existing counts and append confirmed missing supported types on all eligible Wikibases or selected items.
 This job is independent of the legacy scripts and general synchronizer.
 
 - [GitHub Actions definition](../.github/workflows/snapshot.yml) and [workflow runs](https://github.com/addshore/wikibase.world/actions/workflows/snapshot.yml)
@@ -55,9 +55,15 @@ Numeric snapshot claims retain the legacy logarithmic update threshold
 (Math.abs(log10(observed) - log10(current)) >= 0.5, roughly a 3.16-fold
 change). Zero/non-zero transitions are updated, except that lower P67
 estimates still require review. The exact observed value is stored when
-an update is warranted; values are not rounded. Software versions update
-whenever they differ. Below-threshold observations are reported as unchanged
+an update is warranted; values are not rounded. Below-threshold observations are reported as unchanged
 with a reason in the JSONL output.
+
+Software statements (P57, P68, P69, P70) are added if absent or updated
+when different, using the same siteinfo request. New versions must start with
+a positive major and numeric minor version; release suffixes are accepted.
+Unknown database engines and malformed values are held for review on additions.
+Existing software statements retain the previous guarded update policy.
+Absent fields do not produce writes.
 
 
 JSON lines report observed values, API location, request count, elapsed time,
@@ -82,8 +88,9 @@ concurrently; writes are serial and paced.
 The write step uses the existing Actions secrets `WORLD_USERNAME` and
 `WORLD_PASSWORD` as Addbot, only against Wikibase World. It updates existing
 ordinary statements in one atomic edit per item, with a fresh revision
-check and `baserevid` to detect competing edits. It does not add scalar claims or delete claims or overwrite sourced, qualified, multi-value, non-normal-rank or
-unusual quantity claims. P12 is the only additive exception: append positively observed missing entity types without replacing any existing claim. Automatic POST retries are disabled to avoid duplicating a claim after a lost write response. Unreachable wikis are skipped. An uncertain
+check and `baserevid` to detect competing edits. Dry runs apply the same selection as writes.
+Missing counts are review-only. The writer never deletes claims or overwrites
+sourced, qualified, multi-value, non-normal-rank or unusual quantity claims. Automatic POST retries are disabled to avoid duplicating a claim after a lost write response. Unreachable wikis are skipped. An uncertain
 write stops the run; inspect history before rerunning. No credentials are
 provided to pull requests or read-only runs.
 
