@@ -82,6 +82,8 @@ jobs:
           TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
+          source .github/scripts/trim-inputs.sh
+          trim_inputs LIMIT AFTER ITEMS ALLOWLIST LEGACY_PAGES
           args=("--limit=$LIMIT" "--data-links=$DATA_LINKS" "--community-links=$COMMUNITY_LINKS")
           if [[ -n "$AFTER" ]]; then args+=("--after=$AFTER"); fi
           if [[ -n "$ITEMS" ]]; then args+=("--items=$ITEMS"); fi
