@@ -69,6 +69,8 @@ jobs:
           TARGET_WIKIBASE_PASSWORD: ${{ (github.event_name == 'schedule' || inputs.write) && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
+          source .github/scripts/trim-inputs.sh
+          trim_inputs SNAPSHOT_ITEMS
           args=()
           if [[ "$SNAPSHOT_ITEMS" == "all" ]]; then
             args+=(--all)

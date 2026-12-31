@@ -52,6 +52,8 @@ jobs:
           TARGET_WIKIBASE_PASSWORD: ${{ (github.event_name == 'schedule' || inputs.write) && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
+          source .github/scripts/trim-inputs.sh
+          trim_inputs METADATA_LIMIT METADATA_PAIRS
           args=("--limit=$METADATA_LIMIT")
           if [[ -n "$METADATA_PAIRS" ]]; then args+=("--pairs=$METADATA_PAIRS"); fi
           if [[ "$METADATA_WRITE" == "true" ]]; then args+=(--write); fi

@@ -73,6 +73,8 @@ jobs:
           TARGET_WIKIBASE_PASSWORD: ${{ (github.event_name == 'schedule' || inputs.write) && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
+          source .github/scripts/trim-inputs.sh
+          trim_inputs CLOUD_FILTER CLOUD_LIMIT
           args=()
           if [[ -n "$CLOUD_FILTER" ]]; then args+=("--filter=$CLOUD_FILTER"); fi
           if [[ -n "$CLOUD_LIMIT" ]]; then args+=("--limit=$CLOUD_LIMIT"); fi
