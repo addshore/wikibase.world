@@ -9,7 +9,7 @@ import { auditWikiLinks, type LinkSite } from '../link-audit.js';
 import { selectLinkCandidates } from '../link-candidates.js';
 import { reviewLegacyLinks, summarizeLegacyDepth } from '../legacy-link-review.js';
 import {legacyRelationshipIds,parseLegacyRedirects,readLegacyRedirects} from '../relationship-redirects.js';
-import {applyForwardLinkPlans,createForwardLinkEdit,type ForwardLinkDependencies} from '../relationship-writer.js';
+import {applyForwardLinkPlans,createForwardLinkEdit,parseForwardAllowlist,type ForwardLinkDependencies} from '../relationship-writer.js';
 
 export interface LinkRunOptions {
     limit:number;
@@ -23,54 +23,60 @@ export interface LinkRunOptions {
     legacyPages?:number;
     full?:boolean;
 }
+// Only report fixed input diagnostics; never print raw arguments or API errors.
+class LinkOptionError extends Error {}
+
 export function parseOptions(args:string[]):LinkRunOptions{
     const values=new Map<string,string>();
     for(const arg of args){
         if(arg==='--write'||arg==='--full'||arg==='--sample-fixture'){
             const key=arg.slice(2);
-            if(values.has(key))throw Error('Repeated mode option');
+            if(values.has(key))throw new LinkOptionError('Repeated mode option');
             values.set(key,'true');
             continue;
         }
-        const m=arg.match(/^--(limit|after|items|data-links|community-links|fixture|allowlist|legacy-pages)=(.+)$/);
-        if(!m||values.has(m[1]))throw Error('Invalid or repeated link discovery option');
+        const m=arg.match(/^--(limit|after|items|data-links|community-links|fixture|allowlist|legacy-pages)=(.*)$/);
+        if(!m||values.has(m[1])||(!m[2]&&m[1]!=='allowlist'))throw new LinkOptionError('Invalid or repeated link discovery option');
         values.set(m[1],m[2]);
     }
     const limitText=values.get('limit')??'5';
-    if(!/^\d+$/.test(limitText)||Number(limitText)<1||Number(limitText)>25)throw Error('Limit must be 1–25');
+    if(!/^\d+$/.test(limitText)||Number(limitText)<1||Number(limitText)>25)throw new LinkOptionError('Limit must be 1–25');
     const limit=Number(limitText);
     const after=values.get('after');
-    if(after&&!itemId(after))throw Error('Invalid after cursor');
+    if(after&&!itemId(after))throw new LinkOptionError('Invalid after cursor');
     const items=values.get('items')?.split(',');
-    if(items&&(after||items.length>limit||new Set(items).size!==items.length||items.some(id=>!itemId(id))))throw Error('Explicit sites must be unique QIDs within limit; cannot combine with after');
+    if(items&&(after||items.length>limit||new Set(items).size!==items.length||items.some(id=>!itemId(id))))throw new LinkOptionError('Explicit sites must be unique QIDs within limit; cannot combine with after');
     function flag(key:string){
         const v=values.get(key)??'true';
-        if(!['true','false'].includes(v))throw Error(key+' must be true or false');
+        if(!['true','false'].includes(v))throw new LinkOptionError(key+' must be true or false');
         return v==='true';
     }
     const dataLinks=flag('data-links'),communityLinks=flag('community-links');
-    if(!dataLinks&&!communityLinks&&!values.has('legacy-pages'))throw Error('Select data links, community links or both');
+    if(!dataLinks&&!communityLinks&&!values.has('legacy-pages'))throw new LinkOptionError('Select data links, community links or both');
     const write=values.has('write');
-    const allowlist=values.get('allowlist')?.split(',').map(key=>key.trim())??[];
-    if(allowlist.length>5||new Set(allowlist).size!==allowlist.length||allowlist.some(key=>{
-        const match=key.match(/^(Q[1-9]\d*):(P55|P79):(Q[1-9]\d*)$/);
-        return !match||!itemId(match[1])||!itemId(match[3])||match[1]===match[3]||
-            (match[2]==='P55'&&!dataLinks)||(match[2]==='P79'&&!communityLinks);
-    }))throw Error('Allowlist must contain up to five unique selected-category Qsource:P55/P79:Qtarget additions');
-    if(write&&(!allowlist.length||values.has('fixture')))throw Error('Write mode requires explicit allowlist and live run');
+    const raw=values.get('allowlist')?.trim();
+    const allowlist=raw?raw.split(',').map(key=>key.trim()):[];
+    if(allowlist.length){
+        try{parseForwardAllowlist(allowlist);}
+        catch{throw new LinkOptionError('Allowlist must contain 1–5 unique Qsource:P55:Qtarget or Qsource:P79:Qtarget keys');}
+        if(allowlist.some(key=>key.includes(':P55:')?!dataLinks:!communityLinks)){
+            throw new LinkOptionError('Allowlist includes a disabled link category');
+        }
+    }
+    if(write&&values.has('fixture'))throw new LinkOptionError('Fixture replay cannot write');
     const legacyText=values.get('legacy-pages');
     const legacyPages=legacyText===undefined?undefined:Number(legacyText);
     if(legacyText!==undefined&&(!/^\d+$/.test(legacyText)||!Number.isSafeInteger(legacyPages)||
         legacyPages!<1||legacyPages!>350||items?.length!==1||write||allowlist.length)){
-        throw Error('Legacy depth requires 1–350 pages, one exact source QID and no write or allowlist');
+        throw new LinkOptionError('Legacy depth requires 1–350 pages, one exact source QID and no write or allowlist');
     }
     // Only previous offline fixtures lack complete coverage metadata.
     // Never let a live run fall back to the old sampler.
     const sample=values.has('sample-fixture');
     if(sample&&(!values.has('fixture')||write||allowlist.length||legacyPages!==undefined||values.has('full'))){
-        throw Error('Sample replay is only for older offline fixtures');
+        throw new LinkOptionError('Sample replay is only for older offline fixtures');
     }
-    if(values.has('full')&&legacyPages!==undefined)throw Error('Choose either modern discovery or legacy review');
+    if(values.has('full')&&legacyPages!==undefined)throw new LinkOptionError('Choose either modern discovery or legacy review');
     const full=!sample&&legacyPages===undefined;
     return {limit,after,items,dataLinks,communityLinks,fixture:values.get('fixture'),write,allowlist,legacyPages,full};
 }
@@ -97,7 +103,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
     const legacyMode=options.legacyPages!==undefined;
     const fullMode=!legacyMode&&options.full!==false;
     if(fullMode&&!deps.fullCapture)throw Error('Full discovery requires a paginated collector');
-    if(options.write&&(!fullMode||options.fixture||!options.allowlist.length))throw Error('Writes require full live scans and explicit keys');
+    if(options.write&&(!fullMode||options.fixture))throw Error('Writes require full live scans');
     if(!fullMode&&!legacyMode&&!options.fixture)throw Error('Sampling is restricted to offline fixtures');
     if(legacyMode&&(!Number.isSafeInteger(options.legacyPages)||options.legacyPages!<1||options.legacyPages!>350||
         options.items?.length!==1||options.after||options.write||options.allowlist.length||!deps.legacyCapture)){
@@ -356,7 +362,7 @@ export async function runRelationshipCli(args:string[]){
             redirects:async(ids,world)=>parseLegacyRedirects(ids,fixture.redirectResponse,world)};
     }else{
         // No credentials are accessed/used during a dry run. Write mode
-        // must be explicitly selected with a bounded exact allowlist.
+        // is opt-in; an optional allowlist can only narrow the eligible set.
         const edit=options.write?createForwardLinkEdit(process.env.TARGET_WIKIBASE_USERNAME??'',process.env.TARGET_WIKIBASE_PASSWORD??''):undefined;
         const get=createCloudRegistryFetch({origin:'https://wikibase.world',fetch:(url,init)=>fetch(url,{...init,redirect:'error'})})('initial');
         const freshGet:typeof fetch=(url,init)=>{
@@ -385,7 +391,7 @@ export async function runRelationshipCli(args:string[]){
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     runRelationshipCli(process.argv.slice(2)).catch(error=>{
-        const safe=safeImportError(error);
+        const safe=error instanceof LinkOptionError?'Link discovery stopped: '+error.message:safeImportError(error);
         console.error(safe==='Metadata import failed: invalid data or unexpected error'?'Link discovery stopped: invalid options, registry data or capture response':safe);
         process.exitCode=1;
     });

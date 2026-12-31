@@ -119,13 +119,19 @@ source captures, an equal-size sample in the later input wins.
 
 ## Optional guarded forward additions
 
-Run a dry scan first and inspect the proposed rows and evidence. To add a
-small number of these links, rerun the same source selection with the
-write checkbox on and copy up to five exact
-`Qsource:P55:Qtarget` or `Qsource:P79:Qtarget` keys from the dry report
-into the allowlist (comma-separated). The same selected category must
-remain enabled. There is no automatic write-all option and no scheduled
-run. The job receives Addbot credentials only when write is checked.
+**Write edits** is off by default. With it off, the workflow only reports
+results, even if you supply an allowlist. With it on:
+
+- **Blank allowlist**: attempt all eligible missing forward links for the
+  selected sources and enabled categories. The source limit counts wikis,
+  not edits. A single wiki can produce more than five additions.
+- **Optional allowlist**: restrict edits to 1–5 exact comma-separated keys
+  such as `Qsource:P55:Qtarget` or `Qsource:P79:Qtarget`. Copy these from a
+  dry run for a targeted edit. Invalid keys or disabled categories fail
+  validation. A key that is no longer eligible is held, never substituted.
+
+Every write run scans afresh. No eligible additions means no edits. This
+workflow is manual; only write runs receive Addbot credentials.
 
 The writer accepts only presently verified missing forward claims from
 that run, not arbitrary allowlist keys. After the initial registry load
@@ -146,7 +152,9 @@ npm run --silent discover:links -- --limit=5 > link-discovery.json
 npm run --silent discover:links -- --after=Q1470 --limit=5
 npm run --silent discover:links -- --items=Q1284,Q2801,Q2921 --limit=5
 npm run --silent discover:links -- --data-links=true --community-links=false
-# Example only: re-scan reviewed sites and add at most approved exact forward edges
+# Write all verified missing forward links from the selected site:
+# npm run --silent discover:links -- --items=Q309 --write
+# Or restrict the same run to a single addition:
 # npm run --silent discover:links -- --items=Q309 --write --allowlist=Q309:P55:Q1
 ```
 

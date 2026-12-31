@@ -141,10 +141,10 @@ test('both live modes require the full collector; only old offline fixtures can 
     const m=scripted();
     let fullCalls=0;
     const deps={registry:async()=>world,claims:async()=>[],capture:async()=>({source:{id:src.id,baseUrl:src.baseUrl,siteinfo:siteinfo(src.baseUrl)},targets:[],complete:false,limitations:[],checked:'fixture'}),fullCapture:async()=>{fullCalls++;return captureFullRelationshipSource(src,registry,m.ask);}};
-    await assert.rejects(runLinkDiscovery({...parseOptions(['--full','--items=Q100']),write:true},deps));
+    await assert.rejects(runLinkDiscovery({...parseOptions(['--items=Q100','--write']),full:false},deps),/full live scans/);
     await runLinkDiscovery(parseOptions(['--items=Q100']),deps);
     assert.equal(fullCalls,1);
-    const write=await runLinkDiscovery(parseOptions(['--items=Q100','--write','--allowlist=Q100:P55:Q101']),{
+    const write=await runLinkDiscovery(parseOptions(['--items=Q100','--write']),{
         ...deps,schema:{dataProperty:'P55',communityProperty:'P79'},claims:async()=>world,
         fullCapture:async()=>captureFullRelationshipSource(src,registry,scripted('target-failure').ask),
     });

@@ -74,6 +74,51 @@ test('guarded writer only adds allowlisted forward links, a dated source referen
     assert.equal(f.edits.length,2);
 });
 
+test('automatic selection writes every eligible key, even beyond five, with fresh base revisions',async()=>{
+    const f=fixture();
+    for(const n of [5,6]){
+        const target='Q'+n,root='https://target'+n+'.example';
+        f.world.push(entity(target,root,n*10));
+        const p=structuredClone(f.proposal);
+        p.target=target;p.targetRoot=root;p.targetRevision=n*10;
+        for(const direction of Object.values(p.forward)){
+            direction.target=target;
+            f.report.eligibleAllowlistKeys.push('Q2:'+direction.property+':'+target);
+        }
+        f.report.proposals.push(p);
+    }
+    const result=await applyForwardLinkPlans(f.report,[],f.deps);
+    assert.equal(result.written,6);
+    assert.deepEqual(result.rows.map(row=>row.key),f.report.eligibleAllowlistKeys);
+    assert.deepEqual(f.edits.map(e=>e.baserevid),[20,21,22,23,24,25]);
+});
+
+test('automatic selection never falls back to proposals, and an explicit key restricts edits',async()=>{
+    const f=fixture();
+    f.report.eligibleAllowlistKeys=[];
+    const empty=await applyForwardLinkPlans(f.report,[],f.deps);
+    assert.deepEqual(empty.rows,[]);
+    assert.equal(empty.attempted,0);
+    f.report.eligibleAllowlistKeys=['Q2:P55:Q3','Q2:P79:Q3'];
+    const one=await applyForwardLinkPlans(f.report,['Q2:P79:Q3'],f.deps);
+    assert.equal(one.written,1);
+    assert.equal(one.rows[0].key,'Q2:P79:Q3');
+    assert.equal(f.edits.length,1);
+    assert.equal(f.world[0].claims.P55,undefined);
+});
+
+test('automatic selection still checks keys, enabled categories and fresh revisions',async()=>{
+    const f=fixture();
+    f.report.eligibleAllowlistKeys.push('Q2:P56:Q3');
+    await assert.rejects(applyForwardLinkPlans(f.report,[],f.deps),/Invalid eligible/);
+    f.report.eligibleAllowlistKeys.pop();
+    f.report.options.communityLinks=false;
+    f.world[0].lastrevid++;
+    const result=await applyForwardLinkPlans(f.report,[],f.deps);
+    assert.equal(result.held,2);
+    assert.equal(f.edits.length,0);
+});
+
 test('exact already-existing and legacy redirect relationships are never duplicated',async()=>{
     for(const old of ['Q3','Q199']){
         const f=fixture();
@@ -173,14 +218,15 @@ test('real discovery runner only passes additions from completed source scans to
     };
     const target={id:'Q3',baseUrl:'https://target.example',siteinfo:siteinfo('https://target.example'),
         entities:{Q10:item('Q10',{})}};
-    const report=await runLinkDiscovery(parseOptions(['--items=Q2','--limit=1','--community-links=false']),{
+    const options=parseOptions(['--items=Q2','--limit=1','--community-links=false','--write']);
+    const report=await runLinkDiscovery(options,{
         registry:f.deps.registry,claims:f.deps.claims,schema:{dataProperty:'P55',communityProperty:'P79'},
         capture:async()=>{throw Error('unexpected sample');},
         fullCapture:async()=>({source,targets:[target],complete:true,limitations:[],checked:'2026-12-31T10:20:30.000Z',
             fullCoverage:{entities:{},rendered:{},starterSources:'not-requested',targets:{matched:1,profilesVerified:1,entitiesRequested:1,entitiesChecked:1,complete:true}}}),
     });
     assert.equal(report.summary.proposedData,1);
-    const result=await applyForwardLinkPlans(report,['Q2:P55:Q3'],f.deps);
+    const result=await applyForwardLinkPlans(report,options.allowlist,f.deps);
     assert.equal(result.written,1);
     assert.equal(result.failed,0);
 });
