@@ -1,6 +1,7 @@
 import { planMetadataImport, knownIds, type Inputs } from './metadata-import.js';
 import { MetadataReadError } from './sources/metadata.js';
 import { sameMainPageUrl, validCloudMainPage, MetadataSiteRateLimit } from './metadata-verify.js';
+import { Metadata429Backoff } from './metadata-429-backoff.js';
 import { describeWriteError, MetadataWriteDiagnosticError } from './metadata-write-diagnostics.js';
 import type { World } from './sources/metadata-registry.js';
 
@@ -74,7 +75,6 @@ function safeMainPage(value: unknown): string | null {
     return typeof value === 'string' && sameMainPageUrl(value, value) ? value : null;
 }
 export const runBudgetMs = 5.5 * 60 * 60 * 1000;
-const writeCooldowns = [60_000,120_000,240_000,480_000,900_000];
 const recoveryReserveMs = 120_000;
 const waitBudget = (now: number, started: number, delay: number) =>
     Number.isFinite(delay) && delay >= 0 && now - started + delay + recoveryReserveMs < runBudgetMs;
@@ -89,16 +89,17 @@ function exactP53(w: World, id: string) {
 async function reverifyRateLimitedSite(deps: Dependencies, row: Plan, pair: Pair,
     diagnostic: Record<string, string | number>, canWait: (ms: number) => boolean,
     progress: (message: string) => void): Promise<string | undefined> {
+    const cooldown = new Metadata429Backoff();
     for (let siteRetry = 0; ; siteRetry++) {
         try { return await deps.verify(row.url!); }
         catch (siteError) {
-            if (!(siteError instanceof MetadataSiteRateLimit) || siteRetry >= 3) throw siteError;
-            const siteDelay = Math.max(writeCooldowns[siteRetry], siteError.delayMs);
-            if (!canWait(siteDelay)) {
-                throw new MetadataWriteDiagnosticError({ ...diagnostic, classification: 'retry-site-cooldown-exceeds-time-budget' });
+            if (!(siteError instanceof MetadataSiteRateLimit) || !deps.backoff) throw siteError;
+            const siteDelay = cooldown.next(siteError.retryAfterMs);
+            if (siteDelay === undefined || !canWait(siteDelay)) {
+                throw new MetadataWriteDiagnosticError({ ...diagnostic, classification: 'site-rate-limit-exhausted-or-budget' });
             }
             deps.emit({ action: 'retry-site-rate-limited', ...pair, cooldownSeconds: siteDelay / 1000, attempt: siteRetry + 1 });
-            progress('Recovery site check rate limited for ' + pair.item + ':' + pair.id + '; cooling down ' + siteDelay / 1000 + 's');
+            progress('Site check rate limited for ' + pair.item + ':' + pair.id + '; cooling down ' + siteDelay / 1000 + 's');
             await deps.backoff!(siteDelay);
             if (!canWait(0)) throw new MetadataWriteDiagnosticError({ classification: 'time-budget' });
         }
@@ -189,7 +190,6 @@ export async function runMetadataImport(options: ImportOptions, deps: Dependenci
     let consecutiveUnavailable = 0;
     let checked = 0;
     let linked = 0;
-    let writePacing = 3_000;
     let held = 0;
     let incomplete: string | undefined;
     for (const row of selected) {
@@ -218,8 +218,18 @@ export async function runMetadataImport(options: ImportOptions, deps: Dependenci
         }
         await deps.pause?.();
         let page: string | undefined;
-        try { page = await deps.verify(row.url!); }
+        try {
+            page = options.write
+                ? await reverifyRateLimitedSite(deps, row, { item: row.item!, id: row.id }, {}, ms => waitBudget(now(), started, ms), progress)
+                : await deps.verify(row.url!);
+        }
         catch (error) {
+            if (options.write && error instanceof MetadataWriteDiagnosticError && error.diagnostic.classification === 'site-rate-limit-exhausted-or-budget') {
+                incomplete = 'site-rate-limit-exhausted-or-budget';
+                held++;
+                deps.emit({ ...row, action: 'review-verification-failed', reason: incomplete });
+                continue;
+            }
             const reason = failureReason(error);
             if (['timeout', 'dns-unavailable', 'verification-unavailable', 'api-unavailable-or-redirected', 'api-rate-limited'].includes(reason)) consecutiveUnavailable++;
             else consecutiveUnavailable = 0;
@@ -250,15 +260,15 @@ export async function runMetadataImport(options: ImportOptions, deps: Dependenci
                 let stage = 'pre-write-revision-check';
                 let revision: number | undefined;
                 try {
-                    // Pace writes even in healthy runs. Pause before the final
-                    // revision check, not between the check and the POST.
-                    if (!waitBudget(now(), started, writePacing)) throw new MetadataWriteDiagnosticError({ classification: 'time-budget' });
-                    await deps.backoff?.(writePacing);
+                    // Keep normal pacing in the existing per-site pause; no
+                    // persistent penalty after a throttle has cleared.
+                    if (!waitBudget(now(), started, 0)) throw new MetadataWriteDiagnosticError({ classification: 'time-budget' });
                     if (!await deps.current!(pair, row.revision!)) {
                         held++;
                         deps.emit({ ...pair, action: 'review-registry-changed', reason: 'target-revision-changed' });
                     } else {
                         let recovered = false;
+                        const cooldown = new Metadata429Backoff();
                         for (let retry = 0; ; retry++) {
                             if (!waitBudget(now(), started, 0)) throw new MetadataWriteDiagnosticError({ classification: 'time-budget' });
                             deps.emit({ action: 'attempting-link', ...pair, baseRevision: row.revision, attempt: retry + 1 });
@@ -272,14 +282,12 @@ export async function runMetadataImport(options: ImportOptions, deps: Dependenci
                                 // Distinguish observed HTTP 429 on wbeditentity
                                 // from synthetic library status and auth errors.
                                 if (diagnostic.httpStatus !== 429 || diagnostic.requestAction !== 'wbeditentity' ||
-                                    !deps.recheck429 || !deps.backoff || retry >= writeCooldowns.length) throw error;
-                                const delay = Math.max(writeCooldowns[retry],
-                                    typeof diagnostic.retryAfterSeconds === 'number' ? diagnostic.retryAfterSeconds * 1000 : 0);
-                                if (!waitBudget(now(), started, delay)) throw new MetadataWriteDiagnosticError({
-                                    ...diagnostic, classification: 'write-cooldown-exceeds-time-budget' });
-                                writePacing = Math.min(30_000, Math.max(10_000, writePacing * 2));
+                                    !deps.recheck429 || !deps.backoff) throw error;
+                                const delay = cooldown.next(typeof diagnostic.retryAfterSeconds === 'number' ? diagnostic.retryAfterSeconds * 1000 : 0);
+                                if (delay === undefined || !waitBudget(now(), started, delay)) throw new MetadataWriteDiagnosticError({
+                                    ...diagnostic, classification: 'write-rate-limit-exhausted-or-budget' });
                                 deps.emit({ action: 'write-rate-limited', ...pair, baseRevision: row.revision, attempt: retry + 1,
-                                    ...diagnostic, cooldownSeconds: delay / 1000, subsequentWritePacingSeconds: writePacing / 1000 });
+                                    ...diagnostic, cooldownSeconds: delay / 1000 });
                                 progress('Write rate limited for ' + pair.item + ':' + pair.id + '; cooling down ' + delay / 1000 + 's before fresh identity checks');
                                 stage = 'write-rate-limit-recheck';
                                 await deps.backoff(delay);

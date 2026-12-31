@@ -52,3 +52,24 @@ test('reject incomplete lists, unexpected errors and missing or swapped ID alias
         assert.equal(f.calls.length, 2);
     }
 });
+
+test('Metadata write-mode source HTTP 429 uses the same bounded policy', async () => {
+    for(const {header,expected} of [
+        {header:'0',expected:[1000,2000,5000,15000,30000,60000,60000,60000]},
+        {header:'60',expected:[60000,60000,60000]},
+        {header:'61',expected:[]},
+        {header:'4',expected:[4000,4000,5000,15000,30000,60000,60000,60000]},
+    ]){
+        const waits:number[]=[];let calls=0;
+        await assert.rejects(loadMetadata([],async()=>{calls++;return new Response('limited',{status:429,headers:{'Retry-After':header}});},async ms=>{waits.push(ms);},Date.now()+360000), /429 retry budget exhausted/);
+        assert.equal(calls,expected.length+1);assert.deepEqual(waits,expected);
+    }
+});
+
+test('Cloud directory GETs in Metadata write mode use the bounded policy and fresh signals', async () => {
+    const { metadata429Get }=await import('../src/rewrite/metadata-429-backoff.js');
+    const waits:number[]=[];const signals:(AbortSignal|null|undefined)[]=[];let calls=0;
+    const get=metadata429Get(async(_,init)=>{signals.push(init?.signal);calls++;return new Response('',{status:429,headers:{'Retry-After':'60'}});},Date.now()+360000,async ms=>{waits.push(ms);});
+    assert.equal((await get('https://www.wikibase.cloud/api', {signal:AbortSignal.timeout(10)})).status,429);
+    assert.equal(calls,4);assert.deepEqual(waits,[60000,60000,60000]);assert.equal(new Set(signals).size,4);
+});

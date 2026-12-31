@@ -7,6 +7,7 @@ import { createCloudRegistryFetch } from '../cloud-registry-fetch.js';
 import { verifyMetadataCandidate } from '../metadata-verify.js';
 import { prepareMetadataLink, confirmMetadataLink } from '../metadata-link-write.js';
 import { observeMetadataWrite, describeWriteError, responseDiagnostic, MetadataWriteDiagnosticError } from '../metadata-write-diagnostics.js';
+import { metadata429Get } from '../metadata-429-backoff.js';
 import { verifySnapshotRevision } from '../../snapshot-write.js';
 
 export async function runMetadataCli(args: string[], fixture?: { fetch: typeof fetch; siteFetch: typeof fetch }) {
@@ -24,15 +25,15 @@ export async function runMetadataCli(args: string[], fixture?: { fetch: typeof f
     }
     const registryFetch = createCloudRegistryFetch({
         origin: api.origin, fetch: (url, init) => get(url, { ...init, redirect: 'error' }),
-        ...(options.write && { backoffMs: [15_000,30_000,60_000,120_000,240_000,480_000], maxRequestTimeMs: 1_200_000, retryAfterFloor: true, deadlineMs: writeDeadline }),
+        ...(options.write && { metadata429: true, maxRequestTimeMs: 360_000, deadlineMs: writeDeadline }),
         ...(sleep && { sleep, now: (() => { let t = Date.now(); return () => t += 2200; })() }),
     });
     const edit = options.write ? WBEdit({ instance, wgScriptPath: 'w', credentials: { username: username!, password: password! },
         bot: true, maxlag: 5, autoRetry: false }) : undefined;
     await runMetadataImport(options, {
         world: phase => readWorld(registryFetch(phase)),
-        cloud: () => readCloud(get),
-        metadata: ids => loadMetadata(ids, get, sleep),
+        cloud: () => readCloud(options.write ? metadata429Get(get, writeDeadline, sleep) : get),
+        metadata: ids => loadMetadata(ids, get, sleep, options.write ? writeDeadline : undefined),
         verify: site => verifyMetadataCandidate(site, fixture?.siteFetch),
         current: edit && (async (pair, revision) => {
             const check = new URL(api);
@@ -43,7 +44,7 @@ export async function runMetadataCli(args: string[], fixture?: { fetch: typeof f
                     const headers = new Headers(init?.headers);
                     headers.set('Cache-Control', 'no-cache');
                     return registryFetch('pre-write-recheck')(input, { ...init, headers, cache: 'no-store' }).then(response => { observed = responseDiagnostic(response); return response; });
-                });
+                }, undefined, false); // registry transport owns the entire 429 retry budget
                 return true;
             } catch (error) {
                 if (error instanceof Error && error.message === 'Base revision changed; not writing') return false;
@@ -63,7 +64,7 @@ export async function runMetadataCli(args: string[], fixture?: { fetch: typeof f
                 headers.set('Cache-Control', 'no-cache');
                 return registryFetch('pre-write-recheck')(input, { ...init, headers, cache: 'no-store' });
             });
-            const [metadata] = await resolveMetadataIds([pair.id], (input, init) => get(input, { ...init, cache: 'no-store' }), sleep);
+            const [metadata] = await resolveMetadataIds([pair.id], (input, init) => get(input, { ...init, cache: 'no-store' }), sleep, writeDeadline);
             if (!world || !metadata) throw new MetadataWriteDiagnosticError({ classification: 'retry-identity-unavailable' });
             return { world, metadata };
         }),

@@ -1,3 +1,4 @@
+import { Metadata429Backoff, metadata429Delays } from './metadata-429-backoff.js';
 import type { RegistryReadPhase } from './cloud-import.js';
 
 const MIN_INTERVAL_MS = 2_000;
@@ -14,6 +15,7 @@ interface CloudRegistryFetchOptions {
     maxRequestTimeMs?: number;
     retryAfterFloor?: boolean;
     deadlineMs?: number;
+    metadata429?: boolean;
 }
 
 /** Parse only the server's two documented forms; never print its raw header. */
@@ -51,6 +53,7 @@ export function createCloudRegistryFetch({
     maxRequestTimeMs = MAX_REQUEST_TIME_MS,
     retryAfterFloor = false,
     deadlineMs = Infinity,
+    metadata429 = false,
 }: CloudRegistryFetchOptions): (phase: RegistryReadPhase) => typeof fetch {
     const expectedOrigin = new URL(origin).origin;
     let nextStart = 0;
@@ -67,6 +70,7 @@ export function createCloudRegistryFetch({
         const execute = async (): Promise<Response> => {
             const deadline = Math.min(now() + maxRequestTimeMs, deadlineMs);
             let lastResponse: Response | undefined;
+            const metadataBackoff = metadata429 ? new Metadata429Backoff() : undefined;
             for (let attempt = 0; ; attempt++) {
                 const pacingDelay = Math.max(0, nextStart - now());
                 if (pacingDelay >= deadline - now()) {
@@ -93,20 +97,22 @@ export function createCloudRegistryFetch({
                 const response = await fetchImpl(input, { ...init, signal: AbortSignal.timeout(Math.min(attemptTimeout, remaining)) });
                 if (response.status !== 429 || (response.url && new URL(response.url).origin !== expectedOrigin)) return response;
                 const retry = retryAfter(response, now());
-                if (attempt >= backoffMs.length) {
+                const metadataDelay = metadataBackoff?.next(retry.delay);
+                if (metadataBackoff ? metadataDelay === undefined : attempt >= backoffMs.length) {
                     log(`${prefix}; ${retry.description}; retry limit reached, stopping`);
                     return response;
                 }
-                const delay = Math.max(retry.delay ?? backoffMs[attempt], retryAfterFloor ? backoffMs[attempt] : 0, nextStart - now(), 0);
+                const delay = metadataBackoff ? metadataDelay! : Math.max(retry.delay ?? backoffMs[attempt], retryAfterFloor ? backoffMs[attempt] : 0, nextStart - now(), 0);
                 if (delay >= deadline - now()) {
                     log(`${prefix}; ${retry.description}; delay exceeds remaining retry budget, stopping`);
                     return response;
                 }
-                log(`${prefix}; ${retry.description}; retry ${attempt + 1}/${backoffMs.length} in ${Math.ceil(delay / 1000)}s`);
+                log(`${prefix}; ${retry.description}; retry ${attempt + 1}/${metadataBackoff ? metadata429Delays.length : backoffMs.length} in ${Math.ceil(delay / 1000)}s`);
                 lastResponse = response;
                 // Discard the throttled body to release the connection before
                 // the next GET; the final failure still returns its headers.
                 try { await response.body?.cancel(); } catch { /* response is already unusable */ }
+                if (metadataBackoff) nextStart = now() + delay; // exact 429 cooldown, ordinary reads remain paced
                 if (delay) await sleep(delay);
             }
         };

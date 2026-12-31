@@ -570,11 +570,11 @@ test('a real edit HTTP 429 retries only after cooldown, exact fresh identity and
         recheck429: async () => { events.push('fresh'); return { world: structuredClone(f.first.world[0]), metadata: structuredClone(f.first.metadata.listed[0]) }; },
         verify: async () => { events.push('verify'); return root+'/wiki/Main_Page'; },
         current: async () => { events.push('current'); return true; },
-        write: async (_,revision) => { events.push('post'); attempt++; if (attempt < 3) throw new MetadataWriteDiagnosticError({ httpStatus:429, requestAction:'wbeditentity', retryAfterSeconds: attempt === 1 ? 90 : 1 }); return revision+1; },
+        write: async (_,revision) => { events.push('post'); attempt++; if (attempt < 3) throw new MetadataWriteDiagnosticError({ httpStatus:429, requestAction:'wbeditentity', retryAfterSeconds: attempt === 1 ? 4 : 1 }); return revision+1; },
         confirm: async (_,revision) => { assert.equal(revision,124); events.push('confirm'); },
     });
-    assert.deepEqual(waits,[3000,90000,120000]);
-    assert.deepEqual(events,['guard','verify','wait','current','post','wait','verify','guard','fresh','current','post','wait','verify','guard','fresh','current','post','confirm']);
+    assert.deepEqual(waits,[4000,2000]);
+    assert.deepEqual(events,['guard','verify','current','post','wait','verify','guard','fresh','current','post','wait','verify','guard','fresh','current','post','confirm']);
     assert.equal(f.emitted.filter(r=>r.action==='write-rate-limited').length,2);
     assert.equal(f.emitted.filter(r=>r.action==='linked').length,1);
 });
@@ -636,16 +636,16 @@ test('actual guarded writer recovery and throttled readback only retry the neede
         if(action==='query')return Response.json({query:{tokens:{csrftoken:'a'.repeat(42)}}});
         assert.equal(action,'wbeditentity');
         posts++;
-        if(posts===1)return new Response('<html>SECRET</html>',{status:429,headers:{'Retry-After':'120'}});
+        if(posts===1)return new Response('<html>SECRET</html>',{status:429,headers:{'Retry-After':'12'}});
         return Response.json({success:1,entity:{id:'Q5',lastrevid:124}});
     };
     const wait=async(ms:number)=>{waits.push(ms);t+=ms;};
     const get= createCloudRegistryFetch({origin:'https://wikibase.world',now:()=>t,sleep:wait,log:()=>{},
-        backoffMs:[15000,30000,60000,120000],maxRequestTimeMs:1200000,retryAfterFloor:true,
+        metadata429:true,maxRequestTimeMs:360000,
         fetch:async(input,init)=>{
             assert.equal(new URL(String(input)).searchParams.get('action'),'wbgetentities');
             assert.equal(init?.method??'GET','GET');gets++;
-            if(gets===1)return new Response('<html>SECRET</html>',{status:429,headers:{'Retry-After':'180'}});
+            if(gets===1)return new Response('<html>SECRET</html>',{status:429,headers:{'Retry-After':'18'}});
             return Response.json({entities:{Q5:{id:'Q5',lastrevid:124,claims:{P53:prepareMetadataLink({item:'Q5',id:'13'},123).claims}}}});
         }});
     try{
@@ -659,7 +659,7 @@ test('actual guarded writer recovery and throttled readback only retry the neede
             recheck429:async()=>({world:structuredClone(f.first.world[0]),metadata:structuredClone(f.first.metadata.listed[0])}),
             confirm:(pair,rev)=>confirmMetadataLink(pair,rev,get('pre-write-recheck')),
         });
-        assert.equal(posts,2);assert.equal(gets,2);assert.deepEqual(waits,[3000,120000,180000]);
+        assert.equal(posts,2);assert.equal(gets,2);assert.deepEqual(waits,[12000,18000]);
         assert.equal(f.emitted.filter(r=>r.action==='linked').length,1);
         assert.ok(!JSON.stringify(f.emitted).includes('SECRET'));
     } finally {globalThis.fetch=original;}
@@ -672,14 +672,14 @@ test('siteinfo 429 during edit recovery waits and then refreshes identity before
     await runMetadataImport(parseImportArgs(['--limit=all','--write']),{
         ...f.deps,backoff:async ms=>{waits.push(ms);},
         write:async()=>{if(++posts===1)throw new MetadataWriteDiagnosticError({httpStatus:429,requestAction:'wbeditentity'});return 124;},
-        verify:async()=>{if(++calls===2)throw new MetadataSiteRateLimit(180000);return root+'/wiki/Main_Page';},
+        verify:async()=>{if(++calls===2)throw new MetadataSiteRateLimit(15000,18000);return root+'/wiki/Main_Page';},
         recheck429:async()=>{assert.equal(calls,3);return {world:f.first.world[0],metadata:f.first.metadata.listed[0]};},
     });
-    assert.equal(posts,2);assert.deepEqual(waits,[3000,60000,180000]);
+    assert.equal(posts,2);assert.deepEqual(waits,[1000,18000]);
     assert.ok(f.emitted.some(r=>r.action==='retry-site-rate-limited'));
 });
 
-test('permanent edit throttling is bounded by five progressive cooldowns and stops incomplete', async () => {
+test('permanent edit throttling is bounded by eight progressive cooldowns and stops incomplete', async () => {
     const { MetadataWriteDiagnosticError }=await import('../src/rewrite/metadata-write-diagnostics.js');
     const f=fixture();let posts=0,t=0;const waits:number[]=[];
     await assert.rejects(runMetadataImport(parseImportArgs(['--limit=all','--write']),{
@@ -687,12 +687,12 @@ test('permanent edit throttling is bounded by five progressive cooldowns and sto
         write:async()=>{posts++;throw new MetadataWriteDiagnosticError({httpStatus:429,requestAction:'wbeditentity'});},
         recheck429:async()=>({world:f.first.world[0],metadata:f.first.metadata.listed[0]}),
     }),/write failure/);
-    assert.equal(posts,6);assert.deepEqual(waits,[3000,60000,120000,240000,480000,900000]);
-    assert.equal(f.emitted.filter(r=>r.action==='write-rate-limited').length,5);
+    assert.equal(posts,9);assert.deepEqual(waits,[1000,2000,5000,15000,30000,60000,60000,60000]);
+    assert.equal(f.emitted.filter(r=>r.action==='write-rate-limited').length,8);
     assert.equal(f.emitted.at(-1)?.action,'run-incomplete');
 });
 
-test('the next independent edit is paced more slowly after successful throttle recovery', async () => {
+test('the next independent edit does not inherit a pacing penalty after recovery', async () => {
     const { MetadataWriteDiagnosticError }=await import('../src/rewrite/metadata-write-diagnostics.js');
     const f=fixture(),other=structuredClone(f.first.world[0]);
     const site='https://another-project.wikibase.cloud';
@@ -706,5 +706,30 @@ test('the next independent edit is paced more slowly after successful throttle r
         recheck429:async()=>({world:f.first.world[0],metadata:f.first.metadata.listed[0]}),
     });
     assert.deepEqual(posts,['Q5','Q5','Q6']);
-    assert.deepEqual(waits,[3000,60000,10000]);
+    assert.deepEqual(waits,[1000]);
+});
+
+test('HTTP Retry-After sixty seconds stops after three such cooldowns and rejects a longer header', async () => {
+    const { MetadataWriteDiagnosticError }=await import('../src/rewrite/metadata-write-diagnostics.js');
+    for (const [seconds, expected] of [[60,[60000,60000,60000]],[61,[]]] as const){
+        const f=fixture(),waits:number[]=[];let posts=0;
+        await assert.rejects(runMetadataImport(parseImportArgs(['--limit=all','--write']),{
+            ...f.deps,backoff:async ms=>{waits.push(ms);},
+            write:async()=>{posts++;throw new MetadataWriteDiagnosticError({httpStatus:429,requestAction:'wbeditentity',retryAfterSeconds:seconds});},
+            recheck429:async()=>({world:f.first.world[0],metadata:f.first.metadata.listed[0]}),
+        }),/write failure/);
+        assert.deepEqual(waits,expected);assert.equal(posts,expected.length+1);
+    }
+});
+
+test('metadata preflight does not amplify exhausted 429 but retains other transient handling', async () => {
+    const { verifySnapshotRevision }=await import('../src/snapshot-write.js');
+    const target={id:'Q5',lastrevid:123,site:'',claims:{}};
+    const url=new URL('https://wikibase.world/w/api.php');
+    let reads=0,waits=0;
+    await assert.rejects(verifySnapshotRevision(url,target,async()=>{reads++;return new Response('',{status:429});},async()=>{waits++;},false),/HTTP 429/);
+    assert.equal(reads,1);assert.equal(waits,0);
+    reads=0;
+    await verifySnapshotRevision(url,target,async()=>++reads===1?new Response('',{status:503}):Response.json({entities:{Q5:{id:'Q5',lastrevid:123}}}),async()=>{waits++;},false);
+    assert.equal(reads,2);assert.equal(waits,1);
 });
