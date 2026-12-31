@@ -1,0 +1,42 @@
+# LOCAL DESIGN EXAMPLE ONLY. Not an installed workflow. No wiki credentials
+# or writer. A future write switch would be separate from these two choices.
+name: Wikibase link audit (dry run only)
+on:
+  workflow_dispatch:
+    inputs:
+      data_links:
+        description: Include candidate data links (verified entity targets)
+        type: boolean
+        default: true
+      community_links:
+        description: Include candidate community links (ordinary pages)
+        type: boolean
+        default: true
+      exclusions_file:
+        description: Optional repository-relative JSON file of specific exclusions
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - name: Plan selected link types against captured sample
+        env:
+          DATA_LINKS: ${{ inputs.data_links }}
+          COMMUNITY_LINKS: ${{ inputs.community_links }}
+          EXCLUSIONS_FILE: ${{ inputs.exclusions_file }}
+        run: |
+          args=(--input=examples/link-audit-sample.json "--data-links=$DATA_LINKS" "--community-links=$COMMUNITY_LINKS")
+          if [[ -n "$EXCLUSIONS_FILE" ]]; then args+=("--exclusions=$EXCLUSIONS_FILE"); fi
+          npm run --silent audit:links -- "${args[@]}" > link-audit-report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: link-audit-dry-run
+          path: link-audit-report.json

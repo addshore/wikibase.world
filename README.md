@@ -10,6 +10,7 @@ https://wikibase.world/wiki/Special:Contributions/Addbot
 | --- | --- | --- | --- |
 | [Wikibase snapshots](docs/snapshot.md) | Software/statistics and supported entity types (manual dry-run by default) | Mondays 03:00 UK | Scheduled writes (all), manual (all or explicit IDs) |
 | [Wikibase Cloud import](docs/cloud-import.md) | Import verified new Cloud sites and review lifecycle changes | Alternate dates from 1 Jan 2027, 12:17 UK | Scheduled writes (350 candidate limit), manual |
+| [Wikibase link discovery](docs/relationship-discovery.md) | Sample data/community links; dry-run default, explicitly allowlisted forward additions | None | Manual (1–25 sources) |
 | Rewrite Wiki Import | Discover/import Google, Miraheze, or a URL list | None | Manual |
 | Rewrite Wiki Sync | Synchronize existing Wikibase World items | None | Manual |
 | Test / Lint | Validate the repository | None | Push / pull request |
