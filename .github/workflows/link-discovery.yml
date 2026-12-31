@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        description: Number of source sites to inspect (1–25)
+        description: Wikis to scan in full (1–25). No per-wiki sample limit.
         required: true
         default: '5'
         type: string
@@ -28,13 +28,8 @@ on:
         required: true
         default: true
         type: boolean
-      full:
-        description: "Full read-only scan (all source entity and HTTP(S) pages; may take much longer; no writes)"
-        required: true
-        default: false
-        type: boolean
       legacy_pages:
-        description: "Optional legacy-only review (blank = normal; e.g. 5 pages of 500, one exact QID, no writes)"
+        description: "Legacy comparison only (blank = full scan; e.g. 5 pages of 500, one exact QID, no writes)"
         required: false
         default: ''
         type: string
@@ -80,7 +75,6 @@ jobs:
           ITEMS: ${{ inputs.items }}
           DATA_LINKS: ${{ inputs.data_links }}
           COMMUNITY_LINKS: ${{ inputs.community_links }}
-          FULL: ${{ inputs.full }}
           LEGACY_PAGES: ${{ inputs.legacy_pages }}
           WRITE: ${{ inputs.write }}
           ALLOWLIST: ${{ inputs.allowlist }}
@@ -93,7 +87,6 @@ jobs:
           if [[ -n "$ITEMS" ]]; then args+=("--items=$ITEMS"); fi
           if [[ -n "$ALLOWLIST" ]]; then args+=("--allowlist=$ALLOWLIST"); fi
           if [[ -n "$LEGACY_PAGES" ]]; then args+=("--legacy-pages=$LEGACY_PAGES"); fi
-          if [[ "$FULL" == "true" ]]; then args+=(--full); fi
           if [[ "$WRITE" == "true" ]]; then args+=(--write); fi
           node --import tsx src/rewrite/cli/discover-links.ts "${args[@]}" > link-discovery.json
       - name: Summarize results
@@ -112,7 +105,7 @@ jobs:
             'Next after: ' + (report.nextAfter ?? 'explicit source selection'),
             'Remaining eligible sources: ' + (report.remaining ?? 'explicit source selection'),
             'Completed source acquisitions: ' + (report.completed.join(', ') || 'none'),
-            'Incomplete / sampled / held; revisit as needed: ' + (report.revisit.join(', ') || 'none'),
+            'Incomplete / legacy / held; revisit as needed: ' + (report.revisit.join(', ') || 'none'),
             ...(report.planningLimitations??[]).map(reason=>'- '+reason),
             '',
             ...Object.entries(report.summary).filter(([,v]) => typeof v !== 'object').map(([k,v]) => '- ' + k + ': ' + v),
@@ -132,6 +125,18 @@ jobs:
             ...(report.mode === 'legacy-only-read-only' ? [] : [
               '### Legacy same-capture comparison (review only)',
               ...Object.entries(report.summary.legacyReview || {}).map(([k,v]) => '- ' + k + ': ' + v),
+            ]),
+            ...(report.mode === 'legacy-only-read-only' ? [] : [
+              '### HTTP / HTTPS entity-route review',
+              ...Object.entries(report.summary.schemeReview || {}).map(([k,v]) => '- ' + k + ': ' + v),
+              '',
+              '| Source | Target | Target entity | Observed schemes | Reason |',
+              '|---|---|---|---|---|',
+              ...report.evidence.flatMap(s=>s.observations?.schemeReview?.issues??[]).slice(0,30).map(i=>
+                '| '+i.source+' | '+i.target+' | '+i.targetEntity+' | '+i.observedSchemes.join(', ')+' | '+i.reason+' |'),
+              '',
+              'Up to 30 issue examples above; all source page/entity, statement IDs and scheme evidence are in the artifact. Advertised HTTP concept IRIs are not warnings.',
+              '',
             ]),
             ...report.evidence.filter(s=>s.fullCoverage).flatMap(s=>[
               '',
@@ -163,7 +168,7 @@ jobs:
               'Hostname evidence only; no verified relationship proposals or edits. Target IDs and reasons are in the artifact.',
             ]),
             '',
-            'Counts are sample lower bounds for each source direction; the inverse represents the same observation, not additional evidence.',
+            'Counts cover observations within the selected scope. Incomplete scans cannot supply write keys; no counts are written.',
             '',
             '| Source → target | P55 (links to Wikibase via statements) | P79 (links to Wikibase via wiki pages) | P56 (linked from Wikibase) | Data rows / entities | Community rows / pages |',
             '|---|---|---|---|---:|---:|',
@@ -184,18 +189,9 @@ jobs:
               ...report.writes.rows.map(row=>'- ' + row.key + ': ' + row.action),
               '',
             ]:[]),
-            '### Formatter usage sampling',
-            '',
-            '| Source | Local property | Backlink rows sampled | Actual source uses found | Partial |',
-            '|---|---|---:|---:|---|',
-            ...report.evidence.flatMap(source => (source.formatterBackfill?.properties || []).map(p =>
-              '| ' + source.id + ' | ' + p.property + ' | ' + p.backlinkRows + ' | ' + p.qualifyingEntities + ' | ' + (p.partial ? 'yes' : 'no') + ' |')),
-            '',
-            'Actual-use samples are lower bounds; target verification and type-specific support counts are reported separately above.',
-            '',
             'Eligible forward-addition keys for an explicit later allowlist: ' + (report.eligibleAllowlistKeys.join(', ') || 'none'),
             '',
-            'Download the evidence artifact for individual observations, limits, and proposed relationship lines. A missing link in a sample is not proof of absence.',
+            'Download the evidence artifact for individual observations, limits, and proposed relationship lines. Missing evidence never authorizes removal.',
           ];
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
           JS

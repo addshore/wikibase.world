@@ -21,6 +21,8 @@ function url(value: unknown): URL | undefined {
     const s = str(value);
     if (!s || !/^https?:\/\//i.test(s) || /[\s\\\u0000-\u001f\u007f]/u.test(s)) return undefined;
     try {
+        const authority=s.match(/^https?:\/\/([^/?#]+)/i)?.[1];
+        if(!authority||authority.includes(':')||authority.includes('@'))return undefined;
         const u = new URL(s);
         if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.port || /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(s.replace(/^https?:\/\/[^/?#]+/i,'').split(/[?#]/)[0])) return undefined;
         return u;
@@ -58,7 +60,8 @@ function profile(site: LinkSite): Profile {
     const api=scriptpath&&boundary(base,scriptpath)?scriptpath:undefined;
     return { site, base, namespaces, valid, concept: validConcept, article, api };
 }
-export interface Target { kind: 'entity-iri' | 'entity-page' | 'page' | 'site-root' | 'site-path-candidate' | 'entity-shaped-candidate' | 'external' | 'ambiguous' | 'invalid'; site?: string; entity?: string; entityKind?: string; existence?: 'captured' | 'not-checked' | 'missing-captured' | 'redirect-captured'; evidence: string }
+export type LinkScheme='http'|'https';
+export interface Target { canonicalScheme?:LinkScheme; schemeVariant?:'verified'|'unverified'; kind: 'entity-iri' | 'entity-page' | 'page' | 'site-root' | 'site-path-candidate' | 'entity-shaped-candidate' | 'external' | 'ambiguous' | 'invalid'; site?: string; entity?: string; entityKind?: string; existence?: 'captured' | 'not-checked' | 'missing-captured' | 'redirect-captured'; evidence: string }
 function hasModel(p: Profile, kind: string) { return [...p.namespaces.values()].some(n => n.kind === kind); }
 function targetEntity(p: Profile, kind: 'entity-iri'|'entity-page', id: string): Target {
     const expected = idKind(id)!;
@@ -68,24 +71,31 @@ function targetEntity(p: Profile, kind: 'entity-iri'|'entity-page', id: string):
     return { kind, site: p.site.id, entity: id, entityKind: expected, existence: exists ? 'captured' : e?.id===id&&Object.hasOwn(e,'missing')?'missing-captured':e?.redirects?'redirect-captured':'not-checked',
         evidence: kind === 'entity-iri' ? 'advertised concept base URI and namespace content model' : 'advertised article path and namespace content model' };
 }
+function scheme(u:URL):LinkScheme{return u.protocol==='http:'?'http':'https';}
+// Require a clean, exactly spelled opposite-scheme route: no credentials,
+// explicit ports (including default ones), query/fragment, or normalization
+// of path/host spelling. The siteinfo route, not an observed URL or redirect,
+// supplies the registered counterpart. No counterpart URL is fetched.
+function exactSchemeTwin(raw:string,u:URL,canonical:URL){
+    return raw===u.href&&!u.search&&!u.hash&&u.href===u.origin+u.pathname&&
+        u.hostname===canonical.hostname&&u.protocol!==canonical.protocol&&
+        u.host===canonical.host&&boundary(new URL(canonical.pathname,u.origin),u);
+}
+function withScheme(target:Target,canonical:URL,twin:boolean):Target{
+    return {...target,canonicalScheme:scheme(canonical),...(twin&&{
+        schemeVariant:target.existence==='captured'?'verified':'unverified',
+        evidence:'same exact siteinfo entity route on alternate HTTP(S) scheme; API entity evidence required',
+    })};
+}
 function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
-    // Wikidata publishes its HTTP entity concept base, but also serves
-    // the exact HTTPS /entity/<ID> twin. Do not apply this exception to
-    // other hosts, installations, paths, or merely entity-shaped URLs.
-    const wikidataTwin=p.valid&&p.base.href==='https://www.wikidata.org/'&&
-        p.concept?.href==='http://www.wikidata.org/entity/'?
-        raw.match(/^https:\/\/www\.wikidata\.org\/entity\/([QPLE][1-9]\d*)$/)?.[1]:undefined;
-    const twinKind=wikidataTwin&&idKind(wikidataTwin);
-    if(wikidataTwin&&twinKind&&hasModel(p,twinKind)){
-        return {...targetEntity(p,'entity-iri',wikidataTwin),
-            evidence:'Wikidata HTTPS twin of advertised HTTP concept base URI and namespace content model'};
+    const conceptTwin=!!p.valid&&!!p.api&&!!p.concept&&exactSchemeTwin(raw,u,p.concept);
+    if(p.concept&&((boundary(p.concept,u)&&u.origin===p.concept.origin)||conceptTwin)&&!u.search&&!u.hash&&u.href===u.origin+u.pathname){
+        const id=u.pathname.slice(p.concept.pathname.length);
+        const k=idKind(id);
+        if(k&&hasModel(p,k))return withScheme(targetEntity(p,'entity-iri',id),p.concept,conceptTwin);
     }
-    if (p.concept && boundary(p.concept, u) && u.origin === p.concept.origin && !u.search && !u.hash) {
-        const id = u.pathname.slice(p.concept.pathname.length);
-        const k = idKind(id);
-        if (k && hasModel(p, k)) return targetEntity(p, 'entity-iri', id);
-    }
-    if (!boundary(p.base,u)) {
+    const articleTwin=!!p.valid&&!!p.api&&exactSchemeTwin(raw,u,p.base);
+    if (!boundary(p.base,u)&&!articleTwin) {
         // The concept URI may explicitly use http while article URLs are https.
         // Treat same advertised concept-origin alternate routes as candidates,
         // not verified article routes and not evidence of a different wiki.
@@ -94,7 +104,7 @@ function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
         }
         return undefined;
     }
-    if (p.article && u.origin === p.base.origin) {
+    if (p.article && (u.origin === p.base.origin||articleTwin)) {
         const [prefix,suffix] = p.article.split('$1');
         if (u.pathname.startsWith(prefix) && (!suffix || u.pathname.endsWith(suffix))) {
             const part = u.pathname.slice(prefix.length, suffix ? -suffix.length : undefined);
@@ -106,12 +116,15 @@ function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
             const matching = [...p.namespaces.values()].filter(n => colon < 0 ? n.id === 0 :
                 [n.name,n.canonical].some(name => name && name.toLowerCase() === prefixName.toLowerCase()));
             const expected = idKind(id);
-            if (!u.search && !u.hash && matching.length === 1 && expected && matching[0].kind === expected) return targetEntity(p,'entity-page',id);
+            if (!u.search && !u.hash && u.href===u.origin+u.pathname && matching.length === 1 && expected && matching[0].kind === expected) return withScheme(targetEntity(p,'entity-page',id),p.base,articleTwin);
+            // Nonentity pages on a different scheme are not API-verified
+            // entity routes, and their scheme equivalence is not assumed.
+            if(articleTwin)return {kind:'site-path-candidate',site:p.site.id,evidence:'alternate scheme on registered site; ordinary page route not verified'};
             if ((expected||/^L[1-9]\d*-[FS][1-9]\d*$/.test(id)) && (matching.some(n=>n.kind) || /^(item|property|lexeme|entityschema)$/i.test(prefixName))) return {kind:'entity-shaped-candidate',site:p.site.id,entity:id,entityKind:expected,evidence:'entity-shaped title not confirmed by target namespace or canonical route'};
             return {kind:'page',site:p.site.id,evidence:'advertised article path; no confirmed entity title'};
         }
     }
-    if (u.pathname.replace(/\/$/,'') === p.base.pathname.replace(/\/$/,'') && !u.search && !u.hash) return {kind:'site-root',site:p.site.id,evidence:'exact recorded site root'};
+    if (!articleTwin&&u.pathname.replace(/\/$/,'') === p.base.pathname.replace(/\/$/,'') && !u.search && !u.hash) return {kind:'site-root',site:p.site.id,evidence:'exact recorded site root'};
     if (/\/(?:entity|wiki)\/(?:[A-Za-z]+:)?[QPLE][1-9]\d*\/?$/.test(u.pathname)) return {kind:'entity-shaped-candidate',site:p.site.id,evidence:'recorded site path but no confirmed entity route'};
     return {kind:'site-path-candidate',site:p.site.id,evidence:'URL under recorded installation path, not an established wiki page'};
 }
@@ -125,7 +138,9 @@ function resolveTarget(profiles: Profile[], raw: string): Target {
     if (new Set(considered.map(m=>m.p.site.id)).size !== 1) return {kind:'ambiguous',evidence:'multiple registry sites claim target route'};
     // Identical recorded roots cannot be disambiguated just because one has richer siteinfo.
     const chosen = considered[0];
-    if (profiles.some(p=>p.site.id!==chosen.p.site.id&&p.base.origin===chosen.p.base.origin&&p.base.pathname.replace(/\/$/,'')===chosen.p.base.pathname.replace(/\/$/,''))) return {kind:'ambiguous',evidence:'multiple registry items share the installation root'};
+    if (profiles.some(p=>p.site.id!==chosen.p.site.id&&(p.base.origin===chosen.p.base.origin||(chosen.t.schemeVariant&&p.base.hostname===chosen.p.base.hostname))&&p.base.pathname.replace(/\/$/,'')===chosen.p.base.pathname.replace(/\/$/,''))) return {kind:'ambiguous',evidence:'multiple registry items share the installation root'};
+    if(chosen.t.schemeVariant&&profiles.some(p=>p.site.id!==chosen.p.site.id&&p.base.hostname===u.hostname&&
+        boundary(new URL(p.base.pathname,u.origin),u)))return {kind:'ambiguous',evidence:'alternate scheme overlaps another recorded installation'};
     return chosen.t;
 }
 interface SourcePage { title: string; ns: number; pageid?: number; entity?: string; kind: string; model?: string; revision?: number }
@@ -142,6 +157,87 @@ type Slot = 'main'|'qualifier'|'reference';
 interface Evidence { method: string; slot?: Slot; property?: string; statement?: string; path?: string; rank?: string; datatype?: string; value?: string; template?: string; roleEvidence?: string; alternatives?: {url:string;target:Target}[]; capture?: string; }
 interface LinkRow { sourceSite: string; source: SourcePage; url: string; rawUrls: string[]; target: Target; evidence: Evidence[]; direction: 'same-site'|'outbound'; }
 interface Review {sourceSite:string; source?:SourcePage; property?:string; statement?:string; reason:string; details?:unknown}
+function cleanEntityRoute(raw:string){
+    const u=url(raw);
+    return u&&raw===u.href&&u.href===u.origin+u.pathname?u:undefined;
+}
+function verifiedRouteKey(row:LinkRow){
+    const u=cleanEntityRoute(row.url);
+    if(!u||!row.rawUrls.includes(row.url)||row.target.existence!=='captured'||!row.target.site||!row.target.entity||
+        !row.target.canonicalScheme||!['entity-iri','entity-page'].includes(row.target.kind))return undefined;
+    return JSON.stringify([row.sourceSite,row.source.ns,row.source.title,row.source.pageid??null,
+        row.target.site,row.target.entity,row.target.kind,u.host,u.pathname]);
+}
+/** Preserve all underlying snaks and source URL spellings, but count a
+ * verified entity route once for a single source page. No alias or
+ * path normalization is part of this grouping.
+ */
+function groupSchemeTwins(input:LinkRow[]){
+    const grouped:LinkRow[]=[],byKey=new Map<string,LinkRow>();
+    let deduplicatedRows=0;
+    for(const row of input){
+        const key=verifiedRouteKey(row),previous=key?byKey.get(key):undefined;
+        if(!previous){
+            const copy={...row,rawUrls:[...row.rawUrls],evidence:[...row.evidence]};
+            grouped.push(copy);if(key)byKey.set(key,copy);
+            continue;
+        }
+        // The key differs only by scheme; prefer the siteinfo-advertised
+        // spelling if it was observed, preserve every raw variant.
+        for(const raw of row.rawUrls)if(!previous.rawUrls.includes(raw))previous.rawUrls.push(raw);
+        for(const evidence of row.evidence)if(!previous.evidence.some(e=>JSON.stringify(e)===JSON.stringify(evidence)))previous.evidence.push(evidence);
+        const u=cleanEntityRoute(row.url);
+        if(u&&scheme(u)===row.target.canonicalScheme){previous.url=row.url;previous.target=row.target;}
+        deduplicatedRows++;
+    }
+    return {grouped,deduplicatedRows};
+}
+function schemeObservations(rows:LinkRow[],profiles:Profile[],deduplicatedRows:number){
+    const issues:{
+        source:string;target:string;sourceEntity?:string;sourcePageId?:number;sourceNamespace:number;sourceRevision?:number;
+        targetEntity:string;canonicalScheme:LinkScheme;observedSchemes:LinkScheme[];
+        verified:boolean;reason:'duplicate-scheme-variants'|'http-noncanonical-variant'|'https-twin-of-advertised-http'|'alternate-scheme-target-unverified';
+        statements:{property?:string;statement?:string;path?:string;observedSchemes:LinkScheme[]}[];
+    }[]=[];
+    let advertisedHttpRows=0,duplicateGroups=0,verifiedAlternateGroups=0,unverifiedAlternateRows=0;
+    for(const row of rows){
+        if(!row.target.site||!row.target.entity||!row.target.canonicalScheme)continue;
+        const primary=cleanEntityRoute(row.url);
+        if(!primary)continue;
+        const observed=new Set<LinkScheme>();
+        for(const raw of row.rawUrls){
+            const u=cleanEntityRoute(raw);
+            if(!u||u.host!==primary.host||u.pathname!==primary.pathname)continue;
+            const target=raw===row.url?row.target:resolveTarget(profiles,raw);
+            if(target.site===row.target.site&&target.entity===row.target.entity&&
+                ['entity-iri','entity-page'].includes(target.kind))observed.add(scheme(u));
+        }
+        const canonical=row.target.canonicalScheme;
+        const alternate=[...observed].some(s=>s!==canonical);
+        if(!alternate){if(canonical==='http'&&observed.has('http'))advertisedHttpRows++;continue;}
+        const verified=row.target.existence==='captured';
+        const duplicate=observed.size>1&&verified;
+        if(duplicate)duplicateGroups++;
+        if(verified)verifiedAlternateGroups++;else unverifiedAlternateRows++;
+        issues.push({
+            source:row.sourceSite,target:row.target.site,sourceEntity:row.source.entity,sourcePageId:row.source.pageid,
+            sourceNamespace:row.source.ns,sourceRevision:row.source.revision,targetEntity:row.target.entity,
+            canonicalScheme:canonical,observedSchemes:[...observed].sort(),verified,
+            reason:!verified?'alternate-scheme-target-unverified':duplicate?'duplicate-scheme-variants':
+                canonical==='https'?'http-noncanonical-variant':'https-twin-of-advertised-http',
+            statements:row.evidence.filter(e=>e.statement&&/^[A-Za-z0-9$#-]+$/.test(e.statement)).map(e=>{
+                const urls=e.method==='url-statement'&&e.value?[e.value]:(e.alternatives??[]).map(a=>a.url);
+                const observedSchemes=[...new Set(urls.flatMap(raw=>{
+                    const u=cleanEntityRoute(raw);
+                    return u&&u.host===primary.host&&u.pathname===primary.pathname?[scheme(u)]:[];
+                }))].sort();
+                return {property:e.property,statement:e.statement,path:e.path,observedSchemes};
+            }),
+        });
+    }
+    return {summary:{deduplicatedRows,duplicateGroups,verifiedAlternateGroups,unverifiedAlternateRows,advertisedHttpRows},issues};
+}
+
 function qualifiedSnaks(entity: Obj) {
     const result: {snak:Obj;slot:Slot;statement:string;path:string;rank:string;property:string}[]=[];
     for (const [p, raw] of Object.entries(obj(entity.claims))) for (const [i, statement] of arr(raw).entries()) {
@@ -356,11 +452,13 @@ export function auditWikiLinks(input:LinkAuditInput) {
         }
         for(const d of decl.values())declared.push({site:p.site.id,property:d.property,actualUses:d.uses,scope:'captured snaks only',templates:d.templates,targets:d.targets,invalid:d.invalid,malformedTemplates:d.malformedTemplates});
     }
-    const links=[...rows.values()].map(r=>({
+    const {grouped,deduplicatedRows}=groupSchemeTwins([...rows.values()]);
+    const schemeReview=schemeObservations(grouped,profiles,deduplicatedRows);
+    const links=grouped.map(r=>({
         ...r,
         sourceEvidence: ['item','property','lexeme','entityschema'].includes(r.source.kind)&&r.source.entity?'entity-api-and-namespace':
             r.source.kind==='page'?'non-entity-namespace':'unattributed-or-ambiguous-source',
-        targetEvidence: r.target.existence==='missing-captured'?'missing-entity':r.target.existence==='redirect-captured'?'redirect-unresolved':['entity-iri','entity-page','page','site-root'].includes(r.target.kind)?'specific-route':
+        targetEvidence: r.target.existence==='missing-captured'?'missing-entity':r.target.existence==='redirect-captured'?'redirect-unresolved':r.target.schemeVariant==='unverified'?'candidate-only':['entity-iri','entity-page','page','site-root'].includes(r.target.kind)?'specific-route':
             r.target.kind==='external'?'external-url':'candidate-only',
         // Evidence records distinguish structural role, rank, and generated vs
         // rendered observation; no candidate implies external entity existence.
@@ -399,7 +497,7 @@ export function auditWikiLinks(input:LinkAuditInput) {
         if(r.targetEvidence==='candidate-only')pair.candidateRoutes++;
         if(r.target.existence==='missing-captured')pair.missingTargets++;
     }
-    return {summary:{sites:profiles.length,uniqueSourcePageUrls:links.length,methods:counts,evidenceCounts,matrix,review:reviews.length,
+    return {schemeReview,summary:{sites:profiles.length,uniqueSourcePageUrls:links.length,methods:counts,evidenceCounts,matrix,review:reviews.length,
         missingCapturedTargets:links.filter(r=>r.target.existence==='missing-captured').length,declaredFormatters:declared.length,declaredUnusedInCapture:declared.filter(d=>obj(d).actualUses===0).length,
         scope:'captured evidence only; no negative inference, target fetches or equivalence assertions'},links,relationships:[...pairs.values()],reviews,declarations:declared,
         captures:input.sites.map(s=>({site:s.id,notes:s.captureNotes??[]})),

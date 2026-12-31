@@ -2,21 +2,24 @@
 
 The manual workflow scans five source registry Wikibases by default
 (1–25 configurable), with independent data and community checkboxes.
-Default is a **dry run**, with no credentials. A positively observed
+The default is a **full dry run**, with no credentials. Limit is a count
+of wikis, never a per-wiki sample budget. An explicit write run scans the
+same scope again. Only completed sources can produce eligible keys. A positively observed
 source → target data link belongs to P55 (links to Wikibase via statements);
 a positively observed community link belongs separately to P79 (links to
 Wikibase via wiki pages). Neither type is a subset of the other; a pair
 may have both. Existing generic P56 (linked from Wikibase) is reported
 only: no inverse additions or changes are approved in this pilot.
-Historic P55 with page-only sampled evidence is flagged for review, not
+Historic P55 with page-only evidence is flagged for review, not
 silently treated as an old data link or migrated.
 
 Source order is stable ascending item number. Use the reported `nextAfter`
 as the next run's `after`; or select exact QIDs in `items` to revisit a
 partial/failed source. The cursor is a source selection cursor only, **not a
-proof of complete claim enumeration**. All samples are explicitly partial.
-The report lists sampled/held source IDs and registry identity exclusions,
-so a later review can choose what needs a different scanning budget.
+proof of complete claim enumeration**. Check `completed`, `incomplete`
+and `held` in the artifact, and use `revisit` for unfinished wikis.
+Incomplete sources retain positive observations for review, but are
+excluded from both the write-key list and the writer itself.
 
 The live acquisition path reads the current Wikibase World registry, rejects
 ambiguous hosts and non-root/non-HTTPS installations, uses the existing
@@ -24,22 +27,15 @@ public-address-pinned transport with no redirects, and validates the claimed
 server, API script path, and actual default-content-model namespaces before
 fetching a site. It tries only conventional registered API endpoints;
 formatted and observed link URLs are never fetched. Manifest retrieval is
-optional and uses the fixed same-installation REST path. It reads the
-properties and HTTPS exturlusage in bounded pages, then reads actual
-source entities mentioned by entity-page links and referenced property
-definitions. A site with a large set of properties/entities or URL links
-is sampled, not exhausted. Non-rendered claims may be missed, but the
-bounded formatter-use scan described below recovers positive evidence
-from properties whose values are not in the rendered link index.
+optional and uses the fixed same-installation REST path. Every selected source is
+scanned through all API pages within the scope described below, including
+both HTTP and HTTPS external links and all local top-level entity claims.
 
 For target verification, it considers only unambiguous online registered
 hosts appearing in captured URL strings/templates, reads siteinfo and the
 specific target entity identities from the same guarded API, and requires
 known target entity existence for data links. Target-only entity lookups
-request info, not all target claims; actual formatter targets are prioritized
-within the bounded target budget. There are caps of five pages of 50
-properties/rendered links each, 50 additional source entity/definition
-lookups, 12 candidate target sites and 50 target entities per target.
+request info, not all target claims.
 Sources are processed sequentially with pacing; a 429 pauses further
 external requests for the run. Missing siteinfo or partial responses
 are held, never treated as negative evidence.
@@ -53,11 +49,15 @@ are preserved. Qualifiers on a complete active formatter URL (for example,
 language of work) are ignored for resolving its template. They are not
 additional link evidence or a way to choose between conflicting URLs.
 Other role, rank, malformed-template and target-identity checks are unchanged.
-No local item or property ID is assumed to be a remote ID. The only
-concept-scheme exception is Wikidata’s exact HTTPS entity twin of its
-advertised HTTP concept base (see [link-audit.md](link-audit.md)); the
-registered target Action API must still confirm the exact entity ID and
-namespace.
+No local item or property ID is assumed to be a remote ID. Exact HTTP(S)
+scheme twins for a validated same-host entity route can be recognized
+through normal target-ID verification, including Wikidata’s advertised
+HTTP concept base (see [link-audit.md](link-audit.md)). Identical verified
+source-page/entity routes count once, keeping raw snak evidence distinct.
+The JSON artifact and job summary include scheme-variant counts and
+review-only examples with registry/source/target entity and statement IDs,
+not scraped URLs. Advertised canonical HTTP IRIs are not warnings. No
+extra counterpart probes or URL changes are performed.
 For starter links, suspicious ordinary page URLs trigger bounded wikitext
 readback; confirmed stock paragraphs are excluded; partial recognizable
 starter fingerprints are held if source is unavailable rather than
@@ -73,7 +73,7 @@ new claims on that direction are held until this is reviewed. The live
 workflow validates the confirmed P55/P79 IDs, English labels and item-valued
 datatype via read-only Action API before planning. No qualifier type or
 count property is written. Existing statements are never modified, merged,
-split, moved or deleted. Missing sampled evidence is never a deletion signal.
+split, moved or deleted. Missing evidence is never a deletion signal.
 
 ## Legacy coverage comparison (review only)
 
@@ -91,7 +91,7 @@ processors chose the first registered matching hostname; the rewritten
 `sync:wikis` helper could match multiple registry items with the same
 hostname.
 
-The new report contains `observations.legacyReview` for each sampled
+The new report contains `observations.legacyReview` for each selected
 source and corresponding aggregate counts in `summary.legacyReview`.
 It matches **only already-captured rendered rows** against the known
 registry hostnames, reports the old code paths separately, and gives
@@ -105,11 +105,8 @@ Existing P55/P56 claims are not changed. A hostname match is not
 evidence of a data statement or even a working target wiki.
 
 The comparison intentionally makes no extra HTTP requests. Modern
-capture limits are much smaller than the broad legacy scan, and include
-main-page and actual entity namespaces rather than the entire wiki.
-HTTP-only, other namespace, deeper pagination, and non-rendered old
-links may therefore be outside the sample. Absence is never a deletion
-signal. To replay several saved fixture captures and count unique
+discovery includes the main and actual entity namespaces, not the entire
+wiki. Absence is never a deletion signal. To replay several saved fixture captures and count unique
 sources using their richest rendered capture, run:
 
 ```sh
@@ -156,11 +153,12 @@ npm run --silent discover:links -- --data-links=true --community-links=false
 A local offline replay accepts `--fixture=path.json`, with `registry` (raw
 registry identity rows), `claims` (raw current registry endpoint claims)
 and `captures` (per QID: source LinkSite, target LinkSites, timestamp,
-complete boolean and limitations). It executes the same candidate selection,
+complete boolean, fullCoverage and limitations). It executes the same candidate selection,
 cursor, pair grouping and claim planning as the live read-only CLI. It does
 not perform network requests. Mock transport tests separately exercise
 the acquisition path. The fixture may supply an explicit historical schema (community property
-can be absent). Fixture mode cannot write.
+can be absent). Fixture mode cannot write. Legacy offline samples without
+coverage metadata require the explicit `--sample-fixture` flag.
 
 Public report artifacts contain canonical registered-site IDs/base URLs, source
 namespace/page/entity/revision IDs, target entity IDs and structural evidence
@@ -179,7 +177,7 @@ Unrelated verified redirects no longer block additions for the direction;
 unknown, changed, chained, fragmented or otherwise ambiguous redirects
 still do.
 
-Each directional observation also reports per-type sample lower bounds:
+Each directional observation also reports per-type observations in the selected scope:
 distinct deduplicated link observations, distinct source entities, distinct
 ordinary source pages, and total distinct source entities/pages. These are
 counted before artifact redaction. P55 and P79 have distinct support
@@ -199,26 +197,11 @@ offline audit CLI retains its original stricter copied-paragraph behavior.
 
 ### Non-rendered formatter property uses
 
-Some external IDs (and item/property-valued properties with formatters)
-do not appear in the rendered URL index. After verifying target
-installations, the classifier tests the property's accepted formatter
-declaration against their advertised entity routes with synthetic example
-IDs. These probes only establish route shape, not data-link evidence, and
-do not visit the formatted URL. Accepted formatter templates prioritize
-registered target siteinfo within the existing target budget.
-
-For at most five eligible local properties, the acquisition path requests
-one bounded backlink page (up to 50 rows) to the exact captured property
-title in actual Wikibase entity namespaces. Up to 50 additional unique
-source entities may be requested in total, including failed attempts.
-A backlink alone is **not** evidence: newly captured source entities
-contribute only typed, non-deprecated main snaks of the sampled property
-at the verified source page identity/revision. Existing captured source
-entities are not re-fetched or double-counted. The actual formatted
-entity ID must still resolve through the guarded target API. The report
-shows attempted/checked source entities, qualifying entities per property
-and partial flags separately from verified link counts. If an index is
-truncated or unreliable, absence of a backlink proves nothing.
+The full scan reads local entity claims even when identifiers do not
+appear in the rendered URL index. It reconstructs links using verified
+property semantics and actual non-deprecated main snaks. Formatter
+declarations alone are not evidence. The former bounded backlink fallback
+is only needed for old offline captures and comparisons.
 
 For example the Fort Breendonk Wikibase uses external-ID P50 with local
 formatter P3 to link to Wikidata. Its ordinary homepage link to Wikidata
@@ -282,21 +265,18 @@ automatic links follow this diagnostic. For offline replay, supply an
 explicit fixture with `legacyCaptures` keyed by source QID containing
 the separately captured scan metadata and internal hostname counts.
 
-## Full read-only modern acquisition
+## Full acquisition for both dry runs and writes
 
-The default scan above remains deliberately small for a guarded write
-pilot. For a broader investigation select the **full** dispatch switch
-with **write** off, or run locally:
+No checkbox or command-line flag is needed. To run locally:
 
 ```sh
-npm run --silent discover:links -- --full --items=Q268,Q3931 --limit=2
+npm run --silent discover:links -- --items=Q268,Q3931 --limit=2
 ```
 
-The source selection and data/community switches still apply. Full mode
-cannot be combined with write, an allowlist, or legacy-only mode. It never
-advertises write-eligible keys. It attempts complete pagination within
-the following explicit scope, without the normal five-page/12-target/
-50-entity sample caps:
+The source selection and data/community switches still apply. The optional
+`--full` spelling is retained as a compatibility alias. Both ordinary modes
+follow all pages within the following scope. A time limit, rate limit or
+missing page produces an incomplete scan, not a smaller successful sample:
 
 - Actual Item, Property and installed Lexeme namespaces: all nonredirected
   entity pages, 500 per allpages request, hydrated by wbgetentities in
@@ -331,6 +311,6 @@ observations retained. A source that cannot be profiled is held. Very
 large sites may need a separate run and still may exceed the runtime
 budget. No incomplete or completed scan authorizes deleting existing links.
 
-Offline fixture replay with `--full` requires captured full-coverage
+Default offline fixture replay requires captured full-coverage
 metadata; an ordinary bounded fixture is held rather than mislabeled
 as exhaustive.

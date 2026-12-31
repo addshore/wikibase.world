@@ -97,7 +97,7 @@ test('full collector traverses beyond old five pages, 12 sites and 50 target IDs
     });
     assert.equal(report.mode,'full-read-only');assert.deepEqual(report.completed,['Q100']);
     assert.equal(report.summary.dataPairs,13);assert.equal(report.summary.communityPairs,1);
-    assert.deepEqual(report.eligibleAllowlistKeys,[]);
+    assert.ok(report.eligibleAllowlistKeys.includes('Q100:P55:Q101'));
     const pair=report.proposals.find(p=>p.target==='Q101')!;
     assert.equal(pair.supportByType.data.distinctLinkRows,60);
     const unplanned=await runLinkDiscovery(parseOptions(['--full','--items=Q100']),{
@@ -134,15 +134,23 @@ test('late 429, repeating cursor and failed target batch retain partial observat
     }
 });
 
-test('read-only full mode rejects explicit and direct writes, default has no full capture; deadline stops requests',async()=>{
-    for(const args of [['--full','--write','--allowlist=Q100:P55:Q101'],['--full','--allowlist=Q100:P55:Q101'],['--full','--legacy-pages=5','--items=Q100']])assert.throws(()=>parseOptions(args));
-    assert.equal(parseOptions([]).full,false);
+test('both live modes require the full collector; only old offline fixtures can opt out',async()=>{
+    for(const args of [['--sample-fixture'],['--sample-fixture','--fixture=x','--write','--allowlist=Q100:P55:Q101'],['--full','--legacy-pages=5','--items=Q100']])assert.throws(()=>parseOptions(args));
+    assert.equal(parseOptions([]).full,true);
+    assert.equal(parseOptions(['--write','--allowlist=Q100:P55:Q101']).full,true);
     const m=scripted();
     let fullCalls=0;
     const deps={registry:async()=>world,claims:async()=>[],capture:async()=>({source:{id:src.id,baseUrl:src.baseUrl,siteinfo:siteinfo(src.baseUrl)},targets:[],complete:false,limitations:[],checked:'fixture'}),fullCapture:async()=>{fullCalls++;return captureFullRelationshipSource(src,registry,m.ask);}};
     await assert.rejects(runLinkDiscovery({...parseOptions(['--full','--items=Q100']),write:true},deps));
     await runLinkDiscovery(parseOptions(['--items=Q100']),deps);
-    assert.equal(fullCalls,0);
+    assert.equal(fullCalls,1);
+    const write=await runLinkDiscovery(parseOptions(['--items=Q100','--write','--allowlist=Q100:P55:Q101']),{
+        ...deps,schema:{dataProperty:'P55',communityProperty:'P79'},claims:async()=>world,
+        fullCapture:async()=>captureFullRelationshipSource(src,registry,scripted('target-failure').ask),
+    });
+    assert.deepEqual(write.incomplete,['Q100']);
+    assert.deepEqual(write.eligibleAllowlistKeys,[]);
+    assert.ok(write.summary.dataPairs>0);
     let requests=0;
     const ask=createRelationshipTransport(async()=>{requests++;return Response.json(siteinfo(src.baseUrl));},async()=>{},Date.now()-1);
     await assert.rejects(captureFullRelationshipSource(src,registry,ask),/deadline/);
@@ -159,7 +167,7 @@ test('actual CLI fixture replay distinguishes completed source scan and refuses 
     const messages:string[]=[];
     globalThis.fetch=async()=>{throw Error('fixture must not perform network');};console.log=(v:unknown)=>{messages.push(String(v));};console.error=()=>{};
     try{
-        const report=await runRelationshipCli(['--full','--items=Q100','--fixture='+filename]);
+        const report=await runRelationshipCli(['--items=Q100','--fixture='+filename]);
         assert.equal(report.mode,'full-read-only');assert.equal(report.summary.dataPairs,13);
         assert.equal(messages.length,1);assert.ok(!messages[0].includes('http://target0.example/entity/Q70'));
         const {fullCoverage:_,...sample}=capture;
@@ -167,7 +175,7 @@ test('actual CLI fixture replay distinguishes completed source scan and refuses 
         await writeFile(filename,JSON.stringify({registry:world,claims:world,captures:{[src.id]:sample}}));
         const oldExit=process.exitCode;
         try{
-            const rejected=await runRelationshipCli(['--full','--items=Q100','--fixture='+filename]);
+            const rejected=await runRelationshipCli(['--items=Q100','--fixture='+filename]);
             assert.deepEqual(rejected.held,['Q100']);assert.equal(rejected.proposals.length,0);
         }finally{process.exitCode=oldExit;}
     }finally{globalThis.fetch=oldFetch;console.log=oldLog;console.error=oldError;await rm(dir,{recursive:true,force:true});}

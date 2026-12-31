@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { readWorld, type World, safeImportError,createRegistryGuard } from '../sources/metadata-registry.js';
 import { createCloudRegistryFetch } from '../cloud-registry-fetch.js';
-import { captureRelationshipSource, captureFullRelationshipSource, fullRunBudgetMs, captureLegacyDepth, createRelationshipTransport, type CaptureResult, type LegacyDepthCapture } from '../relationship-capture.js';
+import { captureFullRelationshipSource, fullRunBudgetMs, captureLegacyDepth, createRelationshipTransport, type CaptureResult, type LegacyDepthCapture } from '../relationship-capture.js';
 import { itemId, obj, registrySites, planRelationships, type RegistryEntity, type RelationshipSchema, type RegistrySite } from '../relationship-plan.js';
 import { auditWikiLinks, type LinkSite } from '../link-audit.js';
 import { selectLinkCandidates } from '../link-candidates.js';
@@ -26,7 +26,7 @@ export interface LinkRunOptions {
 export function parseOptions(args:string[]):LinkRunOptions{
     const values=new Map<string,string>();
     for(const arg of args){
-        if(arg==='--write'||arg==='--full'){
+        if(arg==='--write'||arg==='--full'||arg==='--sample-fixture'){
             const key=arg.slice(2);
             if(values.has(key))throw Error('Repeated mode option');
             values.set(key,'true');
@@ -64,8 +64,14 @@ export function parseOptions(args:string[]):LinkRunOptions{
         legacyPages!<1||legacyPages!>350||items?.length!==1||write||allowlist.length)){
         throw Error('Legacy depth requires 1–350 pages, one exact source QID and no write or allowlist');
     }
-    const full=values.has('full');
-    if(full&&(write||allowlist.length||legacyPages!==undefined))throw Error('Full discovery is read-only and cannot combine with legacy-only mode or allowlist');
+    // Only previous offline fixtures lack complete coverage metadata.
+    // Never let a live run fall back to the old sampler.
+    const sample=values.has('sample-fixture');
+    if(sample&&(!values.has('fixture')||write||allowlist.length||legacyPages!==undefined||values.has('full'))){
+        throw Error('Sample replay is only for older offline fixtures');
+    }
+    if(values.has('full')&&legacyPages!==undefined)throw Error('Choose either modern discovery or legacy review');
+    const full=!sample&&legacyPages===undefined;
     return {limit,after,items,dataLinks,communityLinks,fixture:values.get('fixture'),write,allowlist,legacyPages,full};
 }
 
@@ -89,8 +95,10 @@ export interface LinkRunDependencies {
 const key=(s:LinkSite)=>s.id+'|'+new URL(s.baseUrl).origin;
 export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDependencies){
     const legacyMode=options.legacyPages!==undefined;
-    const fullMode=options.full===true;
-    if(fullMode&&(options.write||options.allowlist.length||legacyMode||!deps.fullCapture))throw Error('Full discovery is read-only');
+    const fullMode=!legacyMode&&options.full!==false;
+    if(fullMode&&!deps.fullCapture)throw Error('Full discovery requires a paginated collector');
+    if(options.write&&(!fullMode||options.fixture||!options.allowlist.length))throw Error('Writes require full live scans and explicit keys');
+    if(!fullMode&&!legacyMode&&!options.fixture)throw Error('Sampling is restricted to offline fixtures');
     if(legacyMode&&(!Number.isSafeInteger(options.legacyPages)||options.legacyPages!<1||options.legacyPages!>350||
         options.items?.length!==1||options.after||options.write||options.allowlist.length||!deps.legacyCapture)){
         throw Error('Legacy depth requires a single explicit source and no write');
@@ -135,6 +143,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
     }
 
     const candidates:ReturnType<typeof selectLinkCandidates>['candidates']=[];
+    const schemeTotals={deduplicatedRows:0,duplicateGroups:0,verifiedAlternateGroups:0,unverifiedAlternateRows:0,advertisedHttpRows:0};
     const legacyTotals={knownHostPairs:0,eventMatchedPairs:0,standaloneMatchedPairs:0,syncMatchedPairs:0,legacyMatchedPairs:0,legacyPairsWithModernEvidence:0,legacyPairsWithoutModernEvidence:0,legacyPairsWithSelectedType:0};
     // Public Actions artifacts must not publish scraped URLs, query strings,
     // arbitrary page text, formatter templates or raw API responses.
@@ -157,11 +166,13 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
         const selection=selectLinkCandidates(audit,{dataLinks:options.dataLinks,communityLinks:options.communityLinks,holdPartialStarter:true,filterReportedMainPage:true});
         const row=captureRows.find(r=>r.id===c.source.id)!;
         const legacyReview=reviewLegacyLinks(c.source,world,audit,selection,new Set(c.targets.map(t=>t.id)),c.limitations);
+        for(const key of Object.keys(schemeTotals) as (keyof typeof schemeTotals)[])schemeTotals[key]+=audit.schemeReview.summary[key];
         for(const key of Object.keys(legacyTotals) as (keyof typeof legacyTotals)[])legacyTotals[key]+=legacyReview.summary[key];
         row.observations={
             source:{id:c.source.id,baseUrl:new URL(c.source.baseUrl).origin},
             summary:audit.summary,relationships:audit.relationships,
             legacyReview,
+            schemeReview:audit.schemeReview,
             reviews:audit.reviews.map(r=>({sourceSite:r.sourceSite,property:r.property,statement:safeStatement(r.statement),reason:r.reason})),
             // Canonical registry identity + API entity/page and statement
             // identifiers provide evidence without republishing arbitrary URLs.
@@ -214,13 +225,20 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
     }));
     const nextAfter=options.items?undefined:selected.at(-1)??options.after;
     const remaining=options.items?undefined:online.filter(site=>!nextAfter||Number(site.id.slice(1))>Number(nextAfter.slice(1))).length;
+    // Incomplete scans are informative, never a basis for editing. The
+    // writer checks this exact list again, even for a manually typed key.
+    const finished=new Set(captureRows.filter(row=>row.status==='observed').map(row=>row.id));
+    const eligibleAllowlistKeys=!fullMode||planningLimitations.length?[]:proposals
+        .filter(p=>finished.has(p.source))
+        .flatMap(p=>Object.values(p.forward).flatMap(direction=>
+            direction?.action==='add-claim'?[p.source+':'+direction.property+':'+p.target]:[]));
     const changed=claims.filter(c=>byId.get(c.id)?.lastrevid!==c.lastrevid).map(c=>c.id);
     return {
         mode:legacyMode?'legacy-only-read-only':fullMode?'full-read-only':'read-only',
         recordedLinks:compareRecordedLinks(world, legacyMode ? [] : selected,
             captureRows.filter(row => row.status==='held').map(row => row.id), proposals),
         schema:deps.schema??{dataProperty:'P55'},
-        scope:legacyMode?'legacy hostname-only observations; no modern relationship plan or writes':fullMode?'fully paginated within explicit entity/HTTP(S) namespace scope when completed; partial results labeled; no writes or negative inference':'positive sampled evidence only; no deletion, negative inference or live write',
+        scope:legacyMode?'legacy hostname-only observations; no modern relationship plan or writes':fullMode?'fully paginated in the selected entity/HTTP(S) scope; incomplete sources are report-only; never infer removals':'positive sampled evidence only; no deletion, negative inference or live write',
         options:{limit:options.limit,after:options.after,items:options.items,dataLinks:options.dataLinks,communityLinks:options.communityLinks,allowlist:options.allowlist,legacyPages:options.legacyPages,full:options.full===true},
         registry:{eligible:online.length,held},
         selected,nextAfter,remaining,
@@ -231,12 +249,11 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
         held: captureRows.filter(row=>row.status==='held').map(row=>row.id),
         changedRegistryItems:changed,
         ...(planningLimitations.length&&{planningLimitations}),
-        eligibleAllowlistKeys:fullMode?[]:proposals.flatMap(p=>Object.values(p.forward).flatMap(direction=>
-            direction?.action==='add-claim'?[p.source+':'+direction.property+':'+p.target]:[])),
+        eligibleAllowlistKeys,
         legacyRedirects:{verified:[...redirects].map(([from,to])=>({from,to})),unresolved:legacyIds.filter(id=>!redirects.has(id))},
         evidence:captureRows,
         proposals:proposals.map(p=>({...p,sourceRoot:byId.get(p.source)?.baseUrl,targetRoot:byId.get(p.target)?.baseUrl,...sourceEvidence.get(p.source),evidence:p.evidence.map(e=>({...safeSupport(e,p.source),type:e.type}))})),
-        summary:{legacyReview:legacyTotals,plannedPairs:proposals.length,dataPairs:proposals.filter(p=>p.types.includes('data')).length,
+        summary:{legacyReview:legacyTotals,schemeReview:schemeTotals,plannedPairs:proposals.length,dataPairs:proposals.filter(p=>p.types.includes('data')).length,
             communityPairs:proposals.filter(p=>p.types.includes('community')).length,
             both:proposals.filter(p=>p.types.length===2).length,
             proposedData:proposals.filter(p=>p.forward.data?.action==='add-claim').length,
@@ -353,7 +370,7 @@ export async function runRelationshipCli(args:string[]){
         const registry=options.write?createGuardedLinkRegistry(readLinkRegistry,createRegistryGuard(freshGet)):readLinkRegistry;
         const claims=(ids:string[])=>readRelationshipClaims(ids,freshGet);
         const redirects=(ids:string[],world:World[])=>readLegacyRedirects(ids,world,freshGet);
-        dependencies={schema,registry,claims,redirects,legacyCapture:(source,pages)=>captureLegacyDepth(source,ask,pages),fullCapture:(source,sites)=>captureFullRelationshipSource(source,sites,ask,{dataLinks:options.dataLinks,communityLinks:options.communityLinks}),capture:(source,sites)=>captureRelationshipSource(source,sites,ask,{dataLinks:options.dataLinks,communityLinks:options.communityLinks})};
+        dependencies={schema,registry,claims,redirects,legacyCapture:(source,pages)=>captureLegacyDepth(source,ask,pages),fullCapture:(source,sites)=>captureFullRelationshipSource(source,sites,ask,{dataLinks:options.dataLinks,communityLinks:options.communityLinks}),capture:async()=>{throw Error('Live sampling disabled');}};
         if(edit)writeDependencies={registry,claims,redirects,edit,pause:()=>new Promise(resolve=>setTimeout(resolve,1000))};
     }
     const report=await runLinkDiscovery(options,dependencies);

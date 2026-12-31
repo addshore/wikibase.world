@@ -233,7 +233,7 @@ test('qualified formatter declarations use only the mainsnak; conflicts and inco
     assert.ok(result.reviews.some(x=>x.reason.includes('ambiguous formatter target')));
 });
 
-test('only exact Wikidata HTTPS entity twin is recognized from advertised HTTP concept base',()=>{
+test('validated entity HTTPS twins including Wikidata remain narrow exact-route matches',()=>{
     const a=site('Q100',A), wd=site('Q1','https://www.wikidata.org'), other=site('Q101',B);
     for(const w of [wd,other]){
         const general=(w.siteinfo!.query as {general:Record<string,unknown>}).general;
@@ -263,9 +263,8 @@ test('only exact Wikidata HTTPS entity twin is recognized from advertised HTTP c
     assert.equal(by(urls[3]).target.existence,'redirect-captured');
     assert.equal(by(urls[4]).target.existence,'not-checked');
     assert.equal(by(urls[5]).target.existence,'not-checked');
-    // Default-port spelling may normalize to the same grouped row as the
-    // exact observed URL, so check it independently below as well.
-    for(const u of [...urls.slice(6,11),...urls.slice(12,15)])assert.notEqual(by(u).target.kind,'entity-iri');
+    for(const u of [...urls.slice(6,14)])assert.notEqual(by(u).target.kind,'entity-iri');
+    assert.equal(by(urls[14]).target.existence,'captured');
     assert.equal(by(urls[15]).target.existence,'captured');
     assert.ok(selectLinkCandidates(report,{dataLinks:true,communityLinks:true}).candidates.some(c=>c.type==='data'&&c.target==='Q1'));
     a.entities!.Q1=entity('Q1',{P1:[statement('P1','url',urls[11])]});
@@ -274,4 +273,63 @@ test('only exact Wikidata HTTPS entity twin is recognized from advertised HTTP c
     general['wikibase-conceptbaseuri']='http://www.wikidata.org/other/';
     a.entities!.Q1=entity('Q1',{P1:[statement('P1','url',urls[0])]});
     assert.notEqual(auditWikiLinks({sites:[a,wd]}).links[0].target.kind,'entity-iri');
+});
+
+test('HTTP(S) scheme twins count once per verified source route, retain snaks and flag only noncanonical variants',()=>{
+    const {a,b}=example();
+    b.entities!.P8=entity('P8',{},'string');
+    const http=B.replace('https:','http:');
+    const direct=[B+'/entity/Q7',http+'/entity/Q7',B+'/wiki/Item:Q7',http+'/wiki/Item:Q7'];
+    a.entities!.Q1=entity('Q1',{P1:direct.map((u,i)=>statement('P1','url',u,'scheme-'+i))});
+    a.rendered=[
+        {ns:0,title:'Ordinary',pageid:42,url:direct[0]},
+        {ns:0,title:'Ordinary',pageid:42,url:direct[1]},
+        {ns:0,title:'Ordinary',pageid:42,url:http+'/entity/Q99'}, // unverified
+        {ns:0,title:'Ordinary',pageid:42,url:http+'/wiki/Ordinary'}, // not API-verified entity route
+    ];
+    const audit=auditWikiLinks({sites:[a,b]});
+    const selection=selectLinkCandidates(audit,{dataLinks:true,communityLinks:true});
+    const data=selection.candidates.find(c=>c.type==='data')!,community=selection.candidates.find(c=>c.type==='community')!;
+    assert.equal(data.support.length,2,'concept and article paths remain distinct');
+    assert.equal(data.support.flatMap(s=>s.statements).length,4,'raw statements retained');
+    assert.equal(community.support.length,1);
+    assert.equal(audit.schemeReview.summary.deduplicatedRows,3);
+    assert.equal(audit.schemeReview.summary.duplicateGroups,3);
+    assert.equal(audit.schemeReview.summary.verifiedAlternateGroups,3);
+    assert.equal(audit.schemeReview.summary.unverifiedAlternateRows,1);
+    assert.ok(audit.links.some(r=>r.target.entity==='Q99'&&r.targetEvidence==='candidate-only'));
+    assert.ok(audit.links.some(r=>r.rawUrls.includes(http+'/wiki/Ordinary')&&r.targetEvidence==='candidate-only'));
+    assert.equal(audit.relationships[0].currentUrlStatements,4,'raw snak counts remain separate from route counts');
+    assert.ok(audit.schemeReview.issues.every(r=>!JSON.stringify(r).includes('://')));
+    // The advertised HTTP IRI itself remains canonical and not a warning.
+    (b.siteinfo!.query as {general:Record<string,unknown>}).general['wikibase-conceptbaseuri']=http+'/entity/';
+    a.entities!.Q1=entity('Q1',{P1:[statement('P1','url',http+'/entity/Q7')]});a.rendered=[];
+    const canonical=auditWikiLinks({sites:[a,b]});
+    assert.equal(canonical.schemeReview.summary.advertisedHttpRows,1);assert.equal(canonical.schemeReview.issues.length,0);
+});
+
+test('single verified alternate scheme has review reason; unverified twins never become positive typed candidates',()=>{
+    const {a,b}=example(),http=B.replace('https:','http:');
+    a.entities!.Q1=entity('Q1',{P1:[statement('P1','url',http+'/entity/Q7')]});
+    const verified=auditWikiLinks({sites:[a,b]});
+    assert.equal(verified.schemeReview.issues[0].reason,'http-noncanonical-variant');
+    assert.equal(verified.schemeReview.summary.duplicateGroups,0);
+    assert.equal(selectLinkCandidates(verified,{dataLinks:true,communityLinks:true}).candidates.length,1);
+    b.entities={};
+    const unknown=auditWikiLinks({sites:[a,b]});
+    assert.equal(unknown.schemeReview.issues[0].reason,'alternate-scheme-target-unverified');
+    assert.equal(selectLinkCandidates(unknown,{dataLinks:true,communityLinks:true}).candidates.length,0);
+});
+
+test('alternate scheme recognition refuses overlapping installations, credentials, ports and query/fragment paths',()=>{
+    const {a,b}=example(),http=B.replace('https:','http:');
+    const urls=[http+'/entity/Q7',http+'/entity/Q7?x=1',http+'/entity/Q7#',http+'/entity/Q7/',
+        'http://user@target.example/entity/Q7','http://target.example:80/entity/Q7','http://www.target.example/entity/Q7'];
+    a.entities!.Q1=entity('Q1',{P1:urls.map((u,i)=>statement('P1','url',u,'guard-'+i))});
+    const alone=auditWikiLinks({sites:[a,b]});
+    assert.equal(alone.links.find(r=>r.rawUrls.includes(urls[0]))?.target.existence,'captured');
+    for(const u of urls.slice(1))assert.notEqual(alone.links.find(r=>r.rawUrls.includes(u))?.target.existence,'captured');
+    const overlapping=site('Q102',B+'/entity'); // same host, different installation path
+    const collision=auditWikiLinks({sites:[a,b,overlapping]});
+    assert.equal(collision.links.find(r=>r.rawUrls.includes(urls[0]))?.target.kind,'ambiguous');
 });

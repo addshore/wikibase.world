@@ -46,7 +46,7 @@ test('normalize incoming-only, outgoing-only and reciprocal records without doub
 
 test('even when a source is held, retain recorded relationships without leaking raw values or proposing any writes',async()=>{
     const world=[wiki('Q1',['Q2','not an ID']),wiki('Q2'),wiki('Q3',[],['Q1'])];
-    const report=await runLinkDiscovery(parseOptions(['--items=Q1']),{
+    const report=await runLinkDiscovery(parseOptions(['--sample-fixture','--fixture=memory','--items=Q1']),{
         registry:async()=>world,
         capture:async()=>{throw Error('ineligible')},
         claims:async()=>{throw Error('no positive selected')},

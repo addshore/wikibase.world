@@ -97,7 +97,7 @@ test('legacy mode is off by default, single-source only and cannot write even th
         legacyCapture:async()=>{legacyCalls++;throw Error('unexpected legacy probe');},
         capture:async()=>{modernCalls++;return {source:{id:site.id,baseUrl:site.baseUrl,siteinfo},targets:[],complete:false,limitations:[],checked:'fixture'};},
     };
-    await runLinkDiscovery(parseOptions(['--items=Q100']),deps);
+    await runLinkDiscovery(parseOptions(['--sample-fixture','--fixture=memory','--items=Q100']),deps);
     assert.equal(legacyCalls,0);assert.equal(modernCalls,1);
     await assert.rejects(runLinkDiscovery({...parseOptions(['--items=Q100','--legacy-pages=5']),write:true},deps));
     assert.equal(legacyCalls,0);

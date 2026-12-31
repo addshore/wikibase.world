@@ -76,17 +76,26 @@ The report distinguishes:
    local Q/P ID without explicit target metadata creates no external link.
 
 Target recognition uses full URLs, path boundaries, siteinfo article-path
-and namespace model, or the explicitly advertised concept-base URI. A
-different scheme/path, shared installation root, or unverified entity-shaped
-URL remains a candidate rather than a verified entity route. The sole
-explicit scheme exception is the exact HTTPS twin of Wikidata’s advertised
-HTTP concept base: a verified installation at `https://www.wikidata.org/`
-advertising `http://www.wikidata.org/entity/` also recognizes exact
-`https://www.wikidata.org/entity/<valid entity ID>` URLs (no query, fragment,
-or extra path), with the matching namespace model. This does not apply to
-other hostnames or installations. A captured
-target entity's existence is distinct from a recognised route; missing
-or redirected targets are flagged. No links are followed or URLs probed.
+and namespace model, or the explicitly advertised concept-base URI.
+For a registered, validated installation, an exact HTTP/HTTPS alternate
+scheme on the same hostname and same entity route is a candidate for
+normal target-ID API verification. It becomes positive evidence only
+when the exact entity and its namespace are captured. This includes
+Wikidata’s HTTPS entity twin of its advertised HTTP concept base. No
+observed link or counterpart URL is fetched, and no equivalence is
+assumed between host aliases, different paths, ordinary pages, overlapping
+installations, ports, credentials, query strings, fragments, or malformed
+URLs. Missing, redirected and unresolved target IDs remain review-only.
+
+A verified entity route on one source page counts once when both HTTP
+and HTTPS variants occur, preserving every original URL and underlying
+statement/slot. Different paths still count separately; structured data
+and independently authored community links are not conflated. Link
+row counts are deduplicated; raw snak counts remain actual statement
+occurrences, so two separate stored statements are visible. The scheme
+review distinguishes verified alternates, duplicate route variants, and
+unverified alternate targets; an HTTP URI explicitly advertised as canonical
+is not itself a warning.
 
 The JSON report includes full directional source and target identities,
 source page and namespace, observed URLs, statement/slot identities and

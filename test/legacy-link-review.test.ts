@@ -56,7 +56,7 @@ test('shared hostname has no arbitrary first-match event or standalone pair; syn
 });
 test('real discovery runner adds raw review evidence without expanding proposed or allowed writes',async()=>{
     const source={...profile(a.id,'https://a.example'),rendered:[link('https://c.example/entity/Q2')]};
-    const report=await runLinkDiscovery(parseOptions(['--items=Q100','--limit=1']),{
+    const report=await runLinkDiscovery(parseOptions(['--sample-fixture','--fixture=memory','--items=Q100','--limit=1']),{
         registry:async()=>[a,c],claims:async()=>[],schema:{dataProperty:'P55',communityProperty:'P79'},
         capture:async()=>({source,targets:[],complete:false,limitations:['target Q102 not verified: API HTTP 503'],checked:'2026-12-31T10:00:00Z'}),
     });

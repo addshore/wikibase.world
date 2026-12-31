@@ -20,7 +20,7 @@ const source:LinkSite={id:'Q1',baseUrl:'https://a.example',siteinfo:siteinfo('ht
     entities:{P1:entity('P1',{},'url'),Q2:entity('Q2',{P1:[{...claim('https://b.example/entity/Q7'),mainsnak:{...claim('https://b.example/entity/Q7').mainsnak,property:'P1'}}]})},
     rendered:[{ns:0,title:'Main Page',pageid:1,url:'https://b.example/wiki/Item:Q7'}]};
 const target:LinkSite={id:'Q2',baseUrl:'https://b.example',siteinfo:siteinfo('https://b.example'),entities:{Q7:entity('Q7',{})}};
-const opts=parseOptions([]);
+const opts=parseOptions(['--sample-fixture','--fixture=memory']);
 
 test('bounded cursor is stable; explicit IDs, switches and read-only rejection',async()=>{
     const w=[world('Q10','https://c.example'),b,a];
@@ -136,7 +136,7 @@ test('actual CLI replay is read-only, prints sanitized positive evidence and acc
         const fixture=join(dir,'fixture.json');
         writeFileSync(fixture,JSON.stringify({registry:[a,b],claims:[a,b],
             captures:{Q1:{source,targets:[target],complete:false,limitations:['fixture'],checked:'fixture'}}}));
-        const cli=['--import','tsx','src/rewrite/cli/discover-links.ts','--fixture='+fixture,'--items=Q1','--limit=5'];
+        const cli=['--import','tsx','src/rewrite/cli/discover-links.ts','--sample-fixture','--fixture='+fixture,'--items=Q1','--limit=5'];
         const result=spawnSync(process.execPath,cli,{encoding:'utf8',maxBuffer:2_000_000});
         assert.equal(result.status,0,result.stderr);
         const report=JSON.parse(result.stdout);

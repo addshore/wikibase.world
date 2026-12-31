@@ -30,7 +30,7 @@ function fixture() {
             community:{item:'Q2',property:'P79',target:'Q3',baseRevision:20,action:'add-claim'},
         },
     };
-    const report:ForwardLinkReport={schema:{dataProperty:'P55',communityProperty:'P79'},options:{dataLinks:true,communityLinks:true},proposals:[proposal]};
+    const report:ForwardLinkReport={eligibleAllowlistKeys:['Q2:P55:Q3','Q2:P79:Q3'],schema:{dataProperty:'P55',communityProperty:'P79'},options:{dataLinks:true,communityLinks:true},proposals:[proposal]};
     const edits:Record<string,unknown>[]=[];
     const claims=async(ids:string[]):Promise<RegistryEntity[]>=>structuredClone(world.filter(e=>ids.includes(e.id)));
     const deps={
@@ -153,7 +153,7 @@ test('actual wikibase-edit adapter never retries HTML429 and retains sanitized d
     } finally {globalThis.fetch=original;}
 });
 
-test('real discovery runner produces an approved sampled data plan consumed by the same writer',async()=>{
+test('real discovery runner only passes additions from completed source scans to the writer',async()=>{
     const {runLinkDiscovery,parseOptions}=await import('../src/rewrite/cli/discover-links.js');
     const f=fixture();
     const siteinfo=(base:string)=>({query:{general:{server:base,scriptpath:'/w',articlepath:'/wiki/$1','wikibase-conceptbaseuri':base+'/entity/'},namespaces:{
@@ -175,10 +175,21 @@ test('real discovery runner produces an approved sampled data plan consumed by t
         entities:{Q10:item('Q10',{})}};
     const report=await runLinkDiscovery(parseOptions(['--items=Q2','--limit=1','--community-links=false']),{
         registry:f.deps.registry,claims:f.deps.claims,schema:{dataProperty:'P55',communityProperty:'P79'},
-        capture:async()=>({source,targets:[target],complete:false,limitations:['sample'],checked:'2026-12-31T10:20:30.000Z'}),
+        capture:async()=>{throw Error('unexpected sample');},
+        fullCapture:async()=>({source,targets:[target],complete:true,limitations:[],checked:'2026-12-31T10:20:30.000Z',
+            fullCoverage:{entities:{},rendered:{},starterSources:'not-requested',targets:{matched:1,profilesVerified:1,entitiesRequested:1,entitiesChecked:1,complete:true}}}),
     });
     assert.equal(report.summary.proposedData,1);
     const result=await applyForwardLinkPlans(report,['Q2:P55:Q3'],f.deps);
     assert.equal(result.written,1);
     assert.equal(result.failed,0);
+});
+
+test('manually typing an ineligible key cannot bypass the completion guard',async()=>{
+    const f=fixture();
+    f.report.eligibleAllowlistKeys=[];
+    const result=await applyForwardLinkPlans(f.report,['Q2:P55:Q3'],f.deps);
+    assert.equal(result.held,1);
+    assert.equal(result.written,0);
+    assert.equal(f.edits.length,0);
 });

@@ -11,6 +11,7 @@ type Proposal = {
     evidence:{type:string;sourceEntity?:string;sourcePageId?:number;sourceNamespace?:number;sourceRevision?:number;targetEntity?:string;methods:string[]}[];
 };
 export interface ForwardLinkReport {
+    eligibleAllowlistKeys:string[];
     schema:{dataProperty:string;communityProperty?:string};
     options:{dataLinks:boolean;communityLinks:boolean};
     proposals:Proposal[];
@@ -126,6 +127,9 @@ export async function applyForwardLinkPlans(report:ForwardLinkReport,allowlist:s
         const p=matching.length===1?matching[0]:undefined;
         const direction=property==='P55'?p?.forward.data:p?.forward.community;
         const held=(reason:string)=>rows.push({key,action:'held',reason});
+        if(!report.eligibleAllowlistKeys?.includes(key)){
+            held('Not eligible after full source scan and planning');continue;
+        }
         const mode=property==='P55'?report.options.dataLinks:report.options.communityLinks;
         if(!p||!mode||!direction||direction.item!==source||direction.property!==property||
             direction.target!==target||direction.action!=='add-claim'||!positive(direction.baseRevision)||!positive(p.targetRevision)) {
