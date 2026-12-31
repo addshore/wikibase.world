@@ -175,3 +175,14 @@ describe('paced Cloud registry GET transport', () => {
         assert.deepEqual(safe.starts, []);
     });
 });
+
+it('Metadata-only transport can extend 429 cooldowns and respect an absolute deadline', async () => {
+    let t=0,calls=0;
+    const waits:number[]=[];
+    const transport=createCloudRegistryFetch({origin,now:()=>t,sleep:async ms=>{waits.push(ms);t+=ms;},log:()=>{},
+        backoffMs:[15_000,30_000,60_000,120_000,240_000,480_000],maxRequestTimeMs:1_200_000,retryAfterFloor:true,deadlineMs:300_000,
+        fetch:async()=>{calls++;return new Response('limited',{status:429,headers:{'Retry-After':'0'}});}});
+    const response=await transport('initial')(entityUrl);
+    assert.equal(response.status,429);
+    assert.deepEqual(waits,[15_000,30_000,60_000,120_000]);assert.equal(calls,5);
+});
