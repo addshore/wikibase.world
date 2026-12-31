@@ -148,8 +148,7 @@ jobs:
                 '| ' + name + ' | ' + p.status + ' | ' + p.pages + ' | ' + p.rows + ' |'),
               '',
               'Targets: ' + s.fullCoverage.targets.profilesVerified + '/' + s.fullCoverage.targets.matched +
-                ' profiles, ' + s.fullCoverage.targets.entitiesChecked + '/' + s.fullCoverage.targets.entitiesRequested +
-                ' entity IDs checked; ' + (s.fullCoverage.targets.complete?'complete':'incomplete') +
+                ' site profiles verified (page existence not checked); ' + (s.fullCoverage.targets.complete?'complete':'incomplete') +
                 (s.fullCoverage.stopped?' (stopped: '+s.fullCoverage.stopped+')':''),
               '',
             ]),

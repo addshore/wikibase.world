@@ -8,7 +8,7 @@ type Proposal = {
     source:string; target:string; sourceRoot?:string; targetRoot?:string;
     sourceApi?:string; retrieved?:string; targetRevision?:number;
     forward:{data?:Direction; community?:Direction};
-    evidence:{type:string;sourceEntity?:string;sourcePageId?:number;sourceNamespace?:number;sourceRevision?:number;targetEntity?:string;methods:string[]}[];
+    evidence:{type:string;sourceEntity?:string;sourcePageId?:number;sourceNamespace?:number;sourceRevision?:number;targetEntity?:string;targetRoute?:string;methods:string[]}[];
 };
 export interface ForwardLinkReport {
     eligibleAllowlistKeys:string[];
@@ -74,10 +74,18 @@ function references(p:Proposal,property:string) {
             api.search||api.hash||!/^\/(?:[A-Za-z0-9_-]+\/)*api\.php$/.test(api.pathname)) return;
     } catch { return; }
     const data=property==='P55';
-    const support=p.evidence.find(e=>e.type===(data?'data':'community')&&
-        (data?typeof e.sourceEntity==='string'&&/^[QPL][1-9]\d*(?:-[FS][1-9]\d*)?$/.test(e.sourceEntity)&&
-            typeof e.targetEntity==='string'&&/^[QPL][1-9]\d*(?:-[FS][1-9]\d*)?$/.test(e.targetEntity)&&e.methods.some(m=>['url-statement','formatter-derived','target-declaration-derived'].includes(m)):
-            positive(e.sourcePageId)&&Number.isInteger(e.sourceNamespace)&&e.methods.includes('ordinary-page-link')));
+    const support=p.evidence.find(e=>{
+        if(!data)return e.type==='community'&&positive(e.sourcePageId)&&
+            Number.isInteger(e.sourceNamespace)&&e.methods.includes('ordinary-page-link');
+        if(e.type!=='data'||typeof e.sourceEntity!=='string'||!/^[QPL][1-9]\d*(?:-[FS][1-9]\d*)?$/.test(e.sourceEntity))return false;
+        // A page URL can be the value of a statement without naming any
+        // target entity. Keep the reference on the source, not that URL.
+        if(e.targetRoute==='page')return e.targetEntity===undefined&&
+            e.methods.some(m=>m==='url-statement'||m==='formatter-derived');
+        return (e.targetRoute==='entity-iri'||e.targetRoute==='entity-page')&&
+            typeof e.targetEntity==='string'&&/^[QPLE][1-9]\d*$/.test(e.targetEntity)&&
+            e.methods.some(m=>['url-statement','formatter-derived','target-declaration-derived'].includes(m));
+    });
     if(!support) return;
     api.search=new URLSearchParams(positive(support.sourceRevision)?
         {action:'query',revids:String(support.sourceRevision),prop:'revisions',rvprop:'ids|content',rvslots:'main',format:'json'}:

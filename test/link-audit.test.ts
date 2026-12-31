@@ -333,3 +333,49 @@ test('alternate scheme recognition refuses overlapping installations, credential
     const collision=auditWikiLinks({sites:[a,b,overlapping]});
     assert.equal(collision.links.find(r=>r.rawUrls.includes(urls[0]))?.target.kind,'ambiguous');
 });
+
+test('site discovery counts advertised destinations without claiming page existence or weakening entity audits',()=>{
+    const a=site('Q100',A),b=site('Q2',B);
+    b.entities!.Q8={id:'Q8',missing:true};
+    b.entities!.Q9={id:'Q9',redirects:{from:'Q9',to:'Q7'}};
+    const twin=B.replace('https:','http:')+'/entity/Q7';
+    const routes=['/entity/Q7','/entity/Q8','/wiki/Item:Q9','/wiki/Article','/wiki/File:Photo.jpg','/wiki/Category:History'];
+    const rejected=['','/not-wiki/Item:Q1','/wiki/','/wiki/Item:broken','/wiki/Item:Q0','/wiki/Item:Q7?x=1',
+        '/wiki/Item:Q7#frag','/wiki/https%3A%2F%2Fother.example%2FQ7','/wiki/%00','/entity/Q0','/entity/Q7/','/entity/Q7#frag'];
+    a.entities!.Q1=entity('Q1',{P1:[
+        ...[...routes,...rejected].map(path=>statement('P1','url',B+path,path)),
+        statement('P1','url',twin,'twin'),
+        statement('P1','url',B+'/wiki/Old','old',{rank:'deprecated'}),
+        statement('P1','url','https://target.example.invalid/wiki/Article','other'),
+        statement('P1','url',A+'/wiki/Article','self'),
+    ],P2:[statement('P2','string','see '+B+'/wiki/Article','ref',{
+        references:[{snaks:{P3:[snak('P3','url',B+'/wiki/Only_in_ref')]}}],
+    })]});
+    a.rendered=[{ns:120,pageid:101,title:'Item:Q1',url:B+'/wiki/File:Photo.jpg'},
+        {ns:0,pageid:1,title:'Home',url:B+'/wiki/Item:Q9'}];
+    const modes={dataLinks:true,communityLinks:true};
+    const strict=selectLinkCandidates(auditWikiLinks({sites:[a,b]}),modes);
+    assert.deepEqual(strict.included,{data:0,community:0});
+    const audit=auditWikiLinks({sites:[a,b]},'site');
+    const selection=selectLinkCandidates(audit,modes);
+    assert.deepEqual(selection.included,{data:1,community:1});
+    const data=selection.candidates.find(c=>c.type==='data')!;
+    assert.deepEqual(data.support.map(s=>s.url),routes.map(path=>B+path));
+    assert.equal(selection.candidates.find(c=>c.type==='community')!.support.length,1);
+    assert.equal(audit.schemeReview.summary.deduplicatedRows,1);
+    assert.equal(audit.summary.missingCapturedTargets,1);
+    assert.equal(audit.relationships.find(p=>p.targetSite==='Q2')!.capturedEntityTargets,0);
+});
+
+test('only a real identifier value with a clean formatter route makes a page link',()=>{
+    const {a,b}=example();
+    a.formatterRoles=[{property:'P15',evidence:'explicit formatter'}];
+    a.entities!.P5=entity('P5',{P15:[statement('P15','string',B+'/wiki/Category:$1')]},'external-id');
+    a.entities!.P6=entity('P6',{P15:[statement('P15','string',B+'/wiki/File:$1')]},'external-id');
+    a.entities!.Q1=entity('Q1',{P5:[
+        statement('P5','external-id','Radio_Towers'),statement('P5','external-id','https://other.example/wiki/Other'),
+    ]});
+    const sel=selectLinkCandidates(auditWikiLinks({sites:[a,b]},'site'),{dataLinks:true,communityLinks:true});
+    assert.deepEqual(sel.included,{data:1,community:0});
+    assert.deepEqual(sel.candidates[0].support.map(r=>r.url),[B+'/wiki/Category:Radio_Towers']);
+});

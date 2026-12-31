@@ -7,6 +7,10 @@ It processes explicitly captured Action API responses and property/manifest
 metadata supplied as JSON. It does not infer links are absent from incomplete
 captures, or interpret a directed link as equivalence.
 
+These are the standalone audit rules. The [link discovery workflow](relationship-discovery.md)
+measures links between sites, not entity existence, and uses installation
+routes instead of looking up individual destination IDs.
+
 Run the small reproducible real example:
 
 ```sh

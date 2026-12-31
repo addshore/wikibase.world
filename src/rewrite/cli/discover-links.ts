@@ -160,7 +160,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
             page.title.replace(/_/g,' ')===support.sourceTitle.replace(/_/g,' '))??[];
         return {
             rowIndex:support.rowIndex,sourceEntity:support.sourceEntity,sourcePageId:support.sourcePageId,sourceNamespace:support.sourceNamespace,
-            sourceRevision:support.sourceRevision??(matches.length===1?matches[0].revision:undefined),targetEntity:support.targetEntity,
+            sourceRevision:support.sourceRevision??(matches.length===1?matches[0].revision:undefined),targetEntity:support.targetEntity,targetRoute:support.targetRoute,
             methods:support.methods,statements:support.statements.map(s=>({...s,statement:safeStatement(s.statement)})),
         };
     };
@@ -168,7 +168,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
         type:candidate.type,source:candidate.source,target:candidate.target,support:candidate.support.map(s=>safeSupport(s,candidate.source)),
     });
     for(const c of successes){
-        const audit=auditWikiLinks({sites:[{...c.source,scan:true},...c.targets.map(t=>({...t,scan:false}))]});
+        const audit=auditWikiLinks({sites:[{...c.source,scan:true},...c.targets.map(t=>({...t,scan:false}))]},fullMode?'site':'entity');
         const selection=selectLinkCandidates(audit,{dataLinks:options.dataLinks,communityLinks:options.communityLinks,holdPartialStarter:true,filterReportedMainPage:true});
         const row=captureRows.find(r=>r.id===c.source.id)!;
         const legacyReview=reviewLegacyLinks(c.source,world,audit,selection,new Set(c.targets.map(t=>t.id)),c.limitations);
@@ -186,7 +186,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
                 rowIndex:index,sourceSite:r.sourceSite,
                 sourcePage:{ns:r.source.ns,pageid:r.source.pageid,entity:r.source.entity,revision:r.source.revision},
                 targetSite:r.target.site,targetBase:byId.get(r.target.site)!.baseUrl,targetEntity:r.target.entity,
-                targetEvidence:r.targetEvidence,structuralEvidence:r.structuralEvidence,
+                targetRoute:r.target.kind,targetExistence:r.target.existence,targetEvidence:r.targetEvidence,structuralEvidence:r.structuralEvidence,
                 evidence:r.evidence.map(e=>({method:e.method,slot:e.slot,property:e.property,statement:safeStatement(e.statement),path:e.path,rank:e.rank})),
             }]:[]),
             sourceRevisions:c.source.pageSources?.map(({ns,pageid,revision})=>({ns,pageid,revision}))??[],
@@ -244,7 +244,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
         recordedLinks:compareRecordedLinks(world, legacyMode ? [] : selected,
             captureRows.filter(row => row.status==='held').map(row => row.id), proposals),
         schema:deps.schema??{dataProperty:'P55'},
-        scope:legacyMode?'legacy hostname-only observations; no modern relationship plan or writes':fullMode?'fully paginated in the selected entity/HTTP(S) scope; incomplete sources are report-only; never infer removals':'positive sampled evidence only; no deletion, negative inference or live write',
+        scope:legacyMode?'legacy hostname-only observations; no modern relationship plan or writes':fullMode?'site links via advertised routes, not destination existence; fully paginated in the selected entity/HTTP(S) scope; incomplete sources are report-only; never infer removals':'positive sampled evidence only; no deletion, negative inference or live write',
         options:{limit:options.limit,after:options.after,items:options.items,dataLinks:options.dataLinks,communityLinks:options.communityLinks,allowlist:options.allowlist,legacyPages:options.legacyPages,full:options.full===true},
         registry:{eligible:online.length,held},
         selected,nextAfter,remaining,
