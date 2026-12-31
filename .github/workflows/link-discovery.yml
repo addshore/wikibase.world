@@ -34,12 +34,12 @@ on:
         default: ''
         type: string
       write:
-        description: "Write edits (off = dry run): verified allowlisted forward additions only"
+        description: "Write edits: tick to add verified missing links. Leave unticked for a dry run."
         required: true
         default: false
         type: boolean
       allowlist:
-        description: Up to 5 exact additions from dry run (Qsource:P55/P79:Qtarget, comma-separated)
+        description: "Optional allowlist: blank = all eligible additions. Or enter 1–5 keys, e.g. Q2800:P55:Q1 (comma-separated)."
         required: false
         default: ''
         type: string
@@ -181,15 +181,17 @@ jobs:
             }),
             '',
             ...(report.writes?[
-              '### Approved forward additions',
+              '### Verified forward additions',
+              'Write scope: ' + (report.options.allowlist.length ? 'only the supplied keys' : 'all eligible additions from completed sources'),
               '- Attempted: ' + report.writes.attempted,
               '- Written: ' + report.writes.written,
               '- Held: ' + report.writes.held,
               '- Failed: ' + report.writes.failed,
+              '- Not processed: ' + report.writes.unprocessed,
               ...report.writes.rows.map(row=>'- ' + row.key + ': ' + row.action),
               '',
             ]:[]),
-            'Eligible forward-addition keys for an explicit later allowlist: ' + (report.eligibleAllowlistKeys.join(', ') || 'none'),
+            'Eligible keys before writing (optional filter): ' + (report.eligibleAllowlistKeys.join(', ') || 'none'),
             '',
             'Download the evidence artifact for individual observations, limits, and proposed relationship lines. Missing evidence never authorizes removal.',
           ];

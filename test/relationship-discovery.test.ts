@@ -38,7 +38,7 @@ test('bounded cursor is stable; explicit IDs, switches and read-only rejection',
     assert.deepEqual(calls,['Q1','Q2']);
     assert.equal((await runLinkDiscovery({...opts,items:['Q1'],communityLinks:false},deps)).summary.communityPairs,0);
     assert.equal((await runLinkDiscovery({...opts,items:['Q1'],dataLinks:false},deps)).summary.dataPairs,0);
-    for(const args of [['--write'],['--limit=0'],['--limit=26'],['--after=foo'],['--data-links=false','--community-links=false'],['--items=Q1','--after=Q2']]){
+    for(const args of [['--write','--write'],['--limit=0'],['--limit=26'],['--after=foo'],['--data-links=false','--community-links=false'],['--items=Q1','--after=Q2']]){
         assert.throws(()=>parseOptions(args));
     }
 });
@@ -145,6 +145,10 @@ test('actual CLI replay is read-only, prints sanitized positive evidence and acc
         assert.ok(!result.stdout.includes('/wiki/Item:Q7'));
         const reject=spawnSync(process.execPath,[...cli,'--write'],{encoding:'utf8'});
         assert.notEqual(reject.status,0);
+        const malformed=spawnSync(process.execPath,[...cli,'--write','--allowlist=SECRET'],{encoding:'utf8'});
+        assert.notEqual(malformed.status,0);
+        assert.match(malformed.stderr,/Allowlist must contain/);
+        assert.ok(!malformed.stderr.includes('SECRET'));
     }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -272,13 +276,23 @@ test('write-mode guard-backed registry loads full inventory once then refreshes 
     assert.equal(loads,1);assert.equal(begins,1);assert.equal(refreshes,2);
 });
 
-test('write opt-in requires exact selected-category allowlist, cannot write fixture or exceed five',()=>{
+test('write is opt-in; blank selects all eligible additions, supplied keys only restrict',()=>{
+    for(const arg of [[],['--allowlist='],['--allowlist=  ']]){
+        const options=parseOptions(['--write','--items=Q1',...arg]);
+        assert.equal(options.write,true);
+        assert.equal(options.full,true);
+        assert.deepEqual(options.allowlist,[]);
+    }
     assert.equal(parseOptions([]).write,false);
     assert.equal(parseOptions(['--allowlist=Q1:P55:Q2']).write,false);
     const plan=parseOptions(['--write','--allowlist=Q1:P55:Q2,Q1:P79:Q2']);
     assert.equal(plan.write,true);assert.deepEqual(plan.allowlist,['Q1:P55:Q2','Q1:P79:Q2']);
     for(const args of [
-        ['--write'],['--write','--allowlist=Q1:P56:Q2'],
+        ['--write','--fixture=x'],['--write','--items=Q1','--legacy-pages=5'],
+        ['--write','--allowlist=Q1:P56:Q2'],['--write','--allowlist=,'],
+        ['--write','--allowlist=Q1:P55:Q2,'],['--write','--allowlist=Q1:P55:Q2,Q1:P55:Q2'],
+        ['--write','--allowlist=','--allowlist=Q1:P55:Q2'],['--write','--items='],
+        ['--write','--community-links=false','--allowlist=Q1:P79:Q2'],
         ['--write','--data-links=false','--allowlist=Q1:P55:Q2'],
         ['--write','--fixture=x','--allowlist=Q1:P55:Q2'],
         ['--write','--allowlist=Q1:P55:Q2,Q1:P55:Q3,Q1:P55:Q4,Q1:P55:Q5,Q1:P55:Q6,Q1:P55:Q7'],

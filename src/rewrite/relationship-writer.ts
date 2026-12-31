@@ -30,10 +30,16 @@ type ResultRow = {
 const keyPattern = /^Q[1-9]\d*:P(?:55|79):Q[1-9]\d*$/;
 const positive = (n:unknown):n is number => typeof n==='number'&&Number.isSafeInteger(n)&&n>0;
 
+function validForwardKeys(keys:string[]) {
+    return Array.isArray(keys)&&new Set(keys).size===keys.length&&keys.every(key=>{
+        if(typeof key!=='string'||!keyPattern.test(key))return false;
+        const [source,,target]=key.split(':');
+        return itemId(source)&&itemId(target)&&source!==target;
+    });
+}
+
 export function parseForwardAllowlist(keys:string[]) {
-    if(!Array.isArray(keys)||keys.length<1||keys.length>5||new Set(keys).size!==keys.length||
-        keys.some(key=>typeof key!=='string'||!keyPattern.test(key)||!itemId(key.split(':')[0])||
-            !itemId(key.split(':')[2])||key.split(':')[0]===key.split(':')[2])) {
+    if(!validForwardKeys(keys)||keys.length<1||keys.length>5) {
         throw Error('Explicit allowlist must contain 1–5 unique Qsource:P55-or-P79:Qtarget pairs');
     }
     return keys;
@@ -111,12 +117,16 @@ function refMatches(claim:unknown,expected:ReturnType<typeof references>) {
     }));
 }
 
-/** Execute at most five explicitly selected positive forward additions.
+/** Execute verified forward additions, optionally narrowed by an exact allowlist.
  * Read and write dependencies are deliberately separate; no retries of
  * uncertain edits, no inverse, count, rank, existing-reference or item edits.
  */
 export async function applyForwardLinkPlans(report:ForwardLinkReport,allowlist:string[],deps:ForwardLinkDependencies) {
-    const keys=parseForwardAllowlist(allowlist);
+    // Only the current, completed scan supplies automatic candidates. The
+    // five-key limit applies to manual selection, not to the scan results.
+    if(!validForwardKeys(report.eligibleAllowlistKeys))throw Error('Invalid eligible forward additions');
+    const eligible=new Set(report.eligibleAllowlistKeys);
+    const keys=Array.isArray(allowlist)&&allowlist.length===0?report.eligibleAllowlistKeys:parseForwardAllowlist(allowlist);
     if(report.schema.dataProperty!=='P55'||report.schema.communityProperty!=='P79')throw Error('Unconfirmed relationship schema');
     const rows:ResultRow[]=[];
     const confirmed=new Map<string,{original:number;revision:number}>();
@@ -127,7 +137,7 @@ export async function applyForwardLinkPlans(report:ForwardLinkReport,allowlist:s
         const p=matching.length===1?matching[0]:undefined;
         const direction=property==='P55'?p?.forward.data:p?.forward.community;
         const held=(reason:string)=>rows.push({key,action:'held',reason});
-        if(!report.eligibleAllowlistKeys?.includes(key)){
+        if(!eligible.has(key)){
             held('Not eligible after full source scan and planning');continue;
         }
         const mode=property==='P55'?report.options.dataLinks:report.options.communityLinks;
@@ -180,7 +190,7 @@ export async function applyForwardLinkPlans(report:ForwardLinkReport,allowlist:s
             },references:refs};
             attempted++;
             const revision=await deps.edit({id:source,rawMode:true,baserevid:baseRevision,claims:[statement]},
-                'Add verified sampled '+(property==='P55'?'statement':'wiki-page')+' link between Wikibases');
+                'Add verified '+(property==='P55'?'statement':'wiki-page')+' link between Wikibases');
             if(!positive(revision)||revision<=baseRevision)throw Error('Unconfirmed write; check item history before retrying');
             const result=await deps.claims([source]);
             const after=result.length===1?result[0]:undefined;
