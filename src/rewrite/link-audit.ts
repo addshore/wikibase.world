@@ -166,7 +166,10 @@ function declarations(p: Profile) {
         for(const role of roles) for(const st of arr(obj(e.claims)[role.property])) {
             const statement=obj(st), s=obj(statement.mainsnak), v=obj(s.datavalue), value=str(v.value);
             if(statement.rank!=='normal'||s.snaktype!=='value'||!value||!['url','string'].includes(String(s.datatype))||
-                Object.keys(obj(statement.qualifiers)).length) {d.invalid=true;continue;}
+                (role.kind!=='template'&&Object.keys(obj(statement.qualifiers)).length)) {d.invalid=true;continue;}
+            // Qualifiers on a complete formatter template are not interpreted.
+            // Competing, malformed or otherwise unsafe URLs still fail the
+            // same expansion and target-identity checks below.
             (role.kind==='template'?d.templates:d.targets).push({value,evidence:role.evidence+' ('+role.property+')'});
             if(role.kind==='template'&&!expandFormatter(value,'Sample'))d.malformedTemplates++;
         }

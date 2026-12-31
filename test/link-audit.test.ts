@@ -211,3 +211,23 @@ test('stock cluster is provisional, same-page only, ordinary links only, and kee
     a.rendered=start;sel=selectLinkCandidates(scan(),{dataLinks:true,communityLinks:false});
     assert.equal(sel.included.community,0);assert.equal(sel.starterFilter.suppressedSupportRows,10);
 });
+
+test('qualified formatter declarations use only the mainsnak; conflicts and incomplete or inactive declarations do not become links', () => {
+    const {a,b}=example(), c=site('C','https://other.example');
+    c.entities!.Q7=entity('Q7',{});
+    a.formatterRoles=[{property:'P15',evidence:'corroborated formatter role'}];
+    const qualified=(value:string, extra={})=>statement('P15','string',value,'qualified',{
+        qualifiers:{P16:[snak('P16','url',c.baseUrl+'/entity/Q7')]}, ...extra,
+    });
+    a.entities!.P5=entity('P5',{P15:[qualified(B+'/entity/$1')]},'external-id');
+    a.entities!.P6=entity('P6',{P15:[qualified(B+'/entity/$1'),qualified(c.baseUrl+'/entity/$1')]},'external-id');
+    a.entities!.P7=entity('P7',{P15:[qualified(B+'/entity/$1',{rank:'deprecated'})]},'external-id');
+    a.entities!.P8=entity('P8',{P15:[qualified('https://$1.example/entity/Q7')]},'external-id');
+    a.entities!.P9=entity('P9',{P15:[qualified(B+'/entity/$1',{mainsnak:{property:'P15',snaktype:'novalue',datatype:'string'}})]},'external-id');
+    a.entities!.Q1=entity('Q1',Object.fromEntries(['P5','P6','P7','P8','P9'].map(p=>[p,[statement(p,'external-id','Q7')]])));
+    const result=auditWikiLinks({sites:[a,b,c]});
+    const uses=result.links.flatMap(l=>l.evidence).filter(e=>e.method==='formatter-derived');
+    assert.equal(uses.length,1);
+    assert.equal(uses[0].property,'P5');
+    assert.ok(result.reviews.some(x=>x.reason.includes('ambiguous formatter target')));
+});

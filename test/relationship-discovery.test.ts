@@ -294,7 +294,13 @@ test('Fort Breendonk actual non-rendered P50 uses are recovered by a bounded pro
     wd.claims.P56=[relation('Q1470','P56')];
     const sites=registrySites([fb,wd]).online;
 
-    for(const withRenderedDuplicate of [false,true]){
+    for(const variant of ['plain','duplicate','qualified'] as const){
+        const withRenderedDuplicate=variant==='duplicate';
+        const propertyDefinitions=structuredClone(fixture.propertyDefinitions);
+        if(variant==='qualified'){
+            // Complete formatter URL with an unrelated language qualifier.
+            propertyDefinitions.P50.claims.P3[0].qualifiers={P99:[{property:'P99',snaktype:'value',datatype:'string',datavalue:{type:'string',value:'en'}}]};
+        }
         const calls:URL[]=[];
         const sourceEntities=structuredClone(fixture.sourceEntities);
         const backlinks=structuredClone(fixture.backlinks);
@@ -320,7 +326,7 @@ test('Fort Breendonk actual non-rendered P50 uses are recovered by a bounded pro
             if(params.get('meta')==='siteinfo')return Response.json(isSource?fixture.sourceSiteinfo:fixture.targetSiteinfo);
             if(params.get('list')==='allpages'){
                 assert.equal(isSource,true);
-                return Response.json({query:{allpages:Object.values(fixture.propertyDefinitions).map((p:unknown)=>{const e=p as {title:string;ns:number};return {title:e.title,ns:e.ns};})}});
+                return Response.json({query:{allpages:Object.values(propertyDefinitions).map((p:unknown)=>{const e=p as {title:string;ns:number};return {title:e.title,ns:e.ns};})}});
             }
             if(params.get('list')==='exturlusage')return Response.json({query:{exturlusage:rendered}});
             if(params.get('list')==='backlinks'){
@@ -334,7 +340,7 @@ test('Fort Breendonk actual non-rendered P50 uses are recovered by a bounded pro
             }
             if(params.get('action')==='wbgetentities'){
                 const ids=params.get('ids')!.split('|');
-                const entities=isSource?{...fixture.propertyDefinitions,...sourceEntities}:fixture.targetEntities;
+                const entities=isSource?{...propertyDefinitions,...sourceEntities}:fixture.targetEntities;
                 if(!isSource)assert.equal(params.get('props'),'info');
                 assert.ok(ids.every(id=>entities[id]),ids.join(','));
                 return Response.json({entities:Object.fromEntries(ids.map(id=>[id,entities[id]]))});

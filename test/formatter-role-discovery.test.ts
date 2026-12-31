@@ -29,3 +29,13 @@ test('ambiguous URI role is not exported without P1630 evidence or with conflict
         assert.equal((discover({source:data}).formatterRolesBySite as Record<string,unknown>).source, undefined);
     }
 });
+
+test('qualified complete formatter URI can bootstrap, but a qualified role mapping is not newly trusted', () => {
+    const data = maps();
+    const qualifiedTemplate = {...snak('P7','http://www.wikidata.org/entity/$1'), qualifiers:{P9:[snak('P9','en')]}};
+    data.P6.claims = {P7:[qualifiedTemplate]};
+    const roles=(discover({source:data}).formatterRolesBySite as Record<string,{property:string}[]>).source;
+    assert.deepEqual(roles.map(x => x.property), ['P7']);
+    data.P7.claims = {P6:[{...snak('P6','P1630','external-id'), qualifiers:{P9:[snak('P9','en')]}}]};
+    assert.equal((discover({source:data}).formatterRolesBySite as Record<string,unknown>).source,undefined);
+});

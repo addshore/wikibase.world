@@ -49,7 +49,11 @@ Manifest bootstrap declarations require a matching origin/action/root
 and compatible property datatype. Explicit contradictions in critical
 roles quarantine manifest inference. A disputed mapping is not used to
 identify a formatter automatically. Actual observed structured data links
-are preserved. No local item or property ID is assumed to be a remote ID.
+are preserved. Qualifiers on a complete active formatter URL (for example,
+language of work) are ignored for resolving its template. They are not
+additional link evidence or a way to choose between conflicting URLs.
+Other role, rank, malformed-template and target-identity checks are unchanged.
+No local item or property ID is assumed to be a remote ID.
 For starter links, suspicious ordinary page URLs trigger bounded wikitext
 readback; confirmed stock paragraphs are excluded; partial recognizable
 starter fingerprints are held if source is unavailable rather than

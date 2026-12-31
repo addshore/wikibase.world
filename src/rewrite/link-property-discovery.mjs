@@ -35,7 +35,9 @@ function expand(template,value){
         return template.replace('$1',encodeURIComponent(value));
     }catch{return null}
 }
-function statements(map,property){
+// Formatter qualifiers (e.g. language of work) do not invalidate a complete
+// URL template. Other property-role evidence retains the existing qualifier guard.
+function statements(map,property,allowQualifiedFormatter = false){
     const out=[];
     for(const [subject,e] of Object.entries(map)){
         if(e?.id!==subject||e?.type!=='property'||!/^P[1-9]\d*$/.test(subject))continue;
@@ -43,7 +45,7 @@ function statements(map,property){
             const s=c?.mainsnak;
             if(!['normal','preferred'].includes(c?.rank)||s?.property!==property||s.snaktype!=='value'||
                 s.datatype!==map[property]?.datatype||s.datavalue?.type!=='string'||typeof s.datavalue.value!=='string'||
-                Object.keys(c.qualifiers??{}).length)continue;
+                (!allowQualifiedFormatter && Object.keys(c.qualifiers??{}).length))continue;
             out.push({subject,property,statement:c.id??subject+'/'+property+'/'+i,rank:c.rank,value:s.datavalue.value});
         }
     }
@@ -102,7 +104,7 @@ export function discover(sites,targets={},manifests={}){
             for(const [role,seed] of Object.entries(labels)){
                 const hits=names.filter(n=>seed.has(n));
                 if(hits.length)candidates.push({site,property:id,label:e.labels?.en?.value,datatype:e.datatype,role,seedMatches:hits,
-                    compatibleDatatype:datatypes[role].has(e.datatype),uses:statements(map,id),corroboration:[],accepted:false});
+                    compatibleDatatype:datatypes[role].has(e.datatype),uses:statements(map,id,role==='formatter'),corroboration:[],accepted:false});
             }
         }
         // Manifest can identify known roles even when the local English
@@ -112,7 +114,7 @@ export function discover(sites,targets={},manifests={}){
             if(!role)continue;
             let c=candidates.find(c=>c.property===d.property&&c.role===role);
             if(!c){const e=map[d.property];c={site,property:d.property,label:e.labels?.en?.value,datatype:e.datatype,role,seedMatches:[],
-                compatibleDatatype:datatypes[role].has(e.datatype),uses:statements(map,d.property),corroboration:[],accepted:false};candidates.push(c);}
+                compatibleDatatype:datatypes[role].has(e.datatype),uses:statements(map,d.property,role==='formatter'),corroboration:[],accepted:false};candidates.push(c);}
             if(c.compatibleDatatype&&manifest.declarations.filter(x=>x.property===d.property).length===1){c.accepted=true;c.corroboration.push({kind:'manifest-role-declaration',target:d.target,actionApi:d.actionApi});}
         }
         const formatters=candidates.filter(c=>c.role==='formatter'&&c.compatibleDatatype);
