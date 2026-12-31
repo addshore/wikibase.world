@@ -70,3 +70,62 @@ describe('revision preflight', () => {
         await assert.rejects(verifySnapshotRevision(api, { ...target, lastrevid: 99 }, async () => good(), async () => {}), /Base revision changed/);
     });
 });
+
+const entityClaim = (id: string, extra = {}) => ({
+    id: 'Q24$P12-' + id,
+    rank: 'normal',
+    mainsnak: { property: 'P12', snaktype: 'value', datatype: 'wikibase-item',
+        datavalue: { type: 'wikibase-entityid', value: { id, 'entity-type': 'item', 'numeric-id': Number(id.slice(1)) } } },
+    ...extra,
+});
+describe('append-only supported entity types', () => {
+    it('adds only observed missing types, preserves sourced and other types, and is idempotent', async () => {
+        const { selectSnapshotWriteClaims } = await import('../src/snapshot-write.js');
+        const existing = [entityClaim('Q51', { references: [{ snaks: {} }] }), entityClaim('Q52'), entityClaim('Q120')];
+        const t = { ...target, claims: { P12: existing } };
+        const before = structuredClone(t);
+        const observed = { P12: ['Q51','Q52','Q53','Q136'] as ('Q51'|'Q52'|'Q53'|'Q136')[], P59: 5 };
+        const plan = prepareSnapshotWrite(t, observed);
+        const selected = selectSnapshotWriteClaims(plan);
+        assert.deepEqual(selected, ['Q53','Q136'].map(id => ({
+            type: 'statement', rank: 'normal', mainsnak: { snaktype: 'value', property: 'P12', datatype: 'wikibase-item',
+                datavalue: { type: 'wikibase-entityid', value: { id, 'entity-type': 'item', 'numeric-id': Number(id.slice(1)) } } },
+        })));
+        assert.deepEqual(t, before);
+        assert.equal(plan.changes.find(c => c.property === 'P59')?.action, 'review');
+        const next = prepareSnapshotWrite({ ...t, claims: { P12: [...existing, ...selected] } }, observed);
+        assert.deepEqual(selectSnapshotWriteClaims(next), []);
+        assert.equal(next.changes.find(c => c.property === 'P12')?.action, 'same');
+    });
+    it('allows positive P12 additions only, never opens scalar missing-claim writes', async () => {
+        const { selectSnapshotWriteClaims } = await import('../src/snapshot-write.js');
+        const p = prepareSnapshotWrite({ ...target, claims: { P57: [claim('P57','1.43','string')] } }, { P12: ['Q51','Q52'], P57: '1.44', P59: 100 });
+        assert.deepEqual(selectSnapshotWriteClaims(p).map(c => c.mainsnak.property), ['P12','P12','P57']);
+        assert.equal(p.changes.find(c => c.property === 'P59')?.action, 'review');
+    });
+    it('holds duplicate, conflicting, non-normal, qualified, malformed, and no-value P12 statements', async () => {
+        const { selectSnapshotWriteClaims } = await import('../src/snapshot-write.js');
+        const q51 = entityClaim('Q51');
+        for (const existing of [
+            [q51,q51], [entityClaim('Q51',{rank:'preferred'})], [entityClaim('Q51',{rank:'deprecated'})],
+            [entityClaim('Q51',{qualifiers:{P22:[{}]}})], [entityClaim('Q51',{qualifiers:null})],
+            [entityClaim('Q51',{references:'bad'})], [entityClaim('Q51',{mainsnak:{...q51.mainsnak,property:'P13'}})],
+            [entityClaim('Q51',{mainsnak:{snaktype:'novalue',datatype:'wikibase-item'}})],
+            [entityClaim('Q51',{mainsnak:{snaktype:'somevalue',datatype:'wikibase-item'}})],
+            [entityClaim('Q51',{mainsnak:{...q51.mainsnak,datavalue:{type:'wikibase-entityid',value:{id:'Q51','entity-type':'item','numeric-id':52}}}})],
+            [entityClaim('Q51',{mainsnak:{...q51.mainsnak,datavalue:{type:'wikibase-entityid',value:{id:'Q51','entity-type':'property','numeric-id':51}}}})],
+        ]) {
+            const p=prepareSnapshotWrite({...target,claims:{P12:existing}},{P12:['Q51','Q52']});
+            assert.equal(p.changes.find(c=>c.property==='P12')?.action,'review');
+            assert.deepEqual(selectSnapshotWriteClaims(p),[]);
+        }
+    });
+    it('never guesses unsupported types or deletes an existing unobserved type', () => {
+        const p=prepareSnapshotWrite({...target,claims:{P12:[entityClaim('Q51'),entityClaim('Q53')]}},{P12:['Q51']});
+        assert.deepEqual(p.claims,[]);
+        assert.equal(p.changes.find(c=>c.property==='P12')?.action,'same');
+        assert.deepEqual(prepareSnapshotWrite({...target,claims:{P12:[entityClaim('Q51')]}},{}).claims,[]);
+        assert.deepEqual(prepareSnapshotWrite(target,{P12:['Q51','Q51']}).claims,[]);
+        assert.deepEqual(prepareSnapshotWrite({...target,claims:{P12:null as unknown as []}},{P12:['Q51']}).claims,[]);
+    });
+});

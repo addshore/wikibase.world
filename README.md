@@ -8,7 +8,7 @@ https://wikibase.world/wiki/Special:Contributions/Addbot
 
 | Workflow | Purpose | Schedule | Trigger |
 | --- | --- | --- | --- |
-| [Wikibase snapshots](docs/snapshot.md) | Software/statistics scrape (manual dry-run by default) | Mondays 03:00 UK | Scheduled writes (all), manual (all or explicit IDs) |
+| [Wikibase snapshots](docs/snapshot.md) | Software/statistics and supported entity types (manual dry-run by default) | Mondays 03:00 UK | Scheduled writes (all), manual (all or explicit IDs) |
 | [Wikibase Cloud import](docs/cloud-import.md) | Import verified new Cloud sites and review lifecycle changes | Alternate dates from 1 Jan 2027, 12:17 UK | Scheduled writes (350 candidate limit), manual |
 | Rewrite Wiki Import | Discover/import Google, Miraheze, or a URL list | None | Manual |
 | Rewrite Wiki Sync | Synchronize existing Wikibase World items | None | Manual |
@@ -16,7 +16,7 @@ https://wikibase.world/wiki/Special:Contributions/Addbot
 
 ## Wikibase snapshots
 
-A standalone scrape of ten current software and statistics properties, dry-run by default. See the [job documentation](docs/snapshot.md) and [GitHub Actions workflow](.github/workflows/snapshot.yml). It does not use the rewrite or legacy sync pipelines.
+A standalone scrape of eleven properties covering current software, statistics and supported entity types (P12), dry-run by default. P12 is append-only; existing supported-type statements are preserved. See the [job documentation](docs/snapshot.md) and [GitHub Actions workflow](.github/workflows/snapshot.yml). It does not use the rewrite or legacy sync pipelines.
 
 ## Rewrite
 
