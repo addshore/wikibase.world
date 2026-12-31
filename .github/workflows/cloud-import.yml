@@ -17,7 +17,7 @@ on:
         default: '25'
         type: string
       write:
-        description: Create only verified, unambiguous new sites as Addbot
+        description: "Write edits (off = dry run): create verified new sites"
         required: false
         default: false
         type: boolean
