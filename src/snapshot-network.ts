@@ -29,6 +29,15 @@ export function validateSnapshotUrl(url: URL): void {
     }
 }
 
+/** null means this is the final response. Explicit error mode is used by
+ * identity-sensitive callers; the snapshot default still follows redirects. */
+export function snapshotRedirectTarget(url: URL, response: Response, mode?: RequestRedirect): URL | null {
+    if (![301, 302, 303, 307, 308].includes(response.status)) return null;
+    if (mode === 'error') throw new Error('Unexpected API redirect');
+    const location = response.headers.get('location');
+    return location ? new URL(location, url) : null;
+}
+
 /** Untrusted registry URLs must not access the runner's private network.
  * Pin the resolved public IP in the actual socket lookup (no DNS rebinding).
  * Only same-host redirects are followed, with no cookies or credentials. */
@@ -77,10 +86,9 @@ export const publicSnapshotFetch: typeof fetch = async (input, init) => {
             req.on('error', reject);
             req.end();
         });
-        if (![301, 302, 303, 307, 308].includes(response.status)) return response;
-        const location = response.headers.get('location');
-        if (!location) return response;
-        url = new URL(location, url);
+        const next = snapshotRedirectTarget(url, response, init?.redirect);
+        if (!next) return response;
+        url = next;
     }
     throw new Error('Too many redirects');
 };

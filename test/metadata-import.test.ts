@@ -5,7 +5,7 @@ import { loadMetadata, type Metadata } from '../src/rewrite/sources/metadata.js'
 import { readCloud, readWorld, safeImportError as safeAuditError, type World } from '../src/rewrite/sources/metadata-registry.js';
 import { runMetadataImport, parseImportArgs } from '../src/rewrite/metadata-import-runner.js';
 
-const root = 'https://example.wikibase.cloud';
+const root = 'https://sample-project.wikibase.cloud';
 function record(id = '13', url = root): Metadata {
     return { id, wikibaseType: 'CLOUD', urls: { baseUrl: url, actionApi: url + '/w/api.php' } };
 }
@@ -107,7 +107,7 @@ test('the CLI rejects --write before it can read any source', async () => {
     const result = spawnSync(process.execPath, ['--import', 'tsx', 'src/rewrite/cli/import-metadata.ts', '--write'], { encoding: 'utf8' });
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');
-    assert.match(result.stderr, /write requires explicit pairs/);
+    assert.match(result.stderr, /explicit positive limit/);
 });
 
 const timeout = () => { throw new DOMException('https://secret:password@redacted.example/', 'TimeoutError'); };
@@ -170,16 +170,18 @@ test('existing multiple valid IDs are preserved and never overwritten', () => {
 
 test('URL-like aliases and www variants are collision guards, never positive matches', () => {
     const data = inputs();
-    data.world.push({ id: 'Q9', lastrevid: 3, aliases: ['www.example.wikibase.cloud'], claims: {} });
+    data.world.push({ id: 'Q9', lastrevid: 3, aliases: ['www.sample-project.wikibase.cloud'], claims: {} });
     assert.equal(audit(data).results[0].outcome, 'review-host');
 });
 
 test('write is explicit and uniquely bounded', () => {
     for (const args of [['--write'], ['--write', '--pairs=Q1:2,Q1:3'], ['--write', '--pairs=Q1:2,Q2:2'],
-        ['--limit=200'], ['--limit=1', '--pairs=Q1:2,Q2:3'], ['--pairs=Q1:0'], ['--write', '--write']]) {
+        ['--limit=0'], ['--limit=1', '--pairs=Q1:2,Q2:3'], ['--pairs=Q1:0'], ['--write', '--write']]) {
         assert.throws(() => parseImportArgs(args));
     }
     assert.deepEqual(parseImportArgs([]), { pairs: [], limit: 10, write: false });
+    assert.deepEqual(parseImportArgs(['--limit=all','--write']), { pairs: [], limit: 'all', write: true });
+    assert.equal(parseImportArgs(['--limit=900','--write']).limit, 900);
 });
 
 function fixture() {
@@ -191,8 +193,9 @@ function fixture() {
         world: async (phase: string) => phase === 'initial' ? first.world : second.world,
         cloud: async () => first.cloud,
         metadata: async () => ({ ...first.metadata, unresolved: [] }),
-        direct: async () => first.metadata.listed,
-        verify: async () => root + '/wiki/Main_Page',
+        current: async () => true,
+        guard: { begin: async () => {}, refresh: async (world: World[]) => ({ world, changed: 0 }) },
+        verify: async (_site: string) => root + '/wiki/Main_Page',
         write: async (pair: unknown, revision: number) => { writes.push({ pair, revision }); return revision + 1; },
         confirm: async () => {},
         emit: (r: Record<string, unknown>) => emitted.push(r),
@@ -208,18 +211,17 @@ test('same entry point dry-runs without writes and writes only explicit validate
     assert.deepEqual(f.writes, [{ pair: { item: 'Q5', id: '13' }, revision: 123 }]);
 });
 
-test('write stops before edits on stale revision, ID collision, no-value, direct lookup drift or verification failure', async () => {
+test('hold stale revision, ID collision, no-value or verification failure without writing', async () => {
     for (const mutate of [
         (f: ReturnType<typeof fixture>) => f.second.world[0].lastrevid++,
         (f: ReturnType<typeof fixture>) => f.second.world.push({ id: 'Q8', lastrevid: 1, claims: { P53: [claim('external-id', '13')] } }),
         (f: ReturnType<typeof fixture>) => f.second.world[0].claims.P53 = [{ rank: 'normal', mainsnak: { snaktype: 'novalue', datatype: 'external-id' } }],
-        (f: ReturnType<typeof fixture>) => { f.deps.direct = async () => [record('13', 'https://different.wikibase.cloud')]; },
         (f: ReturnType<typeof fixture>) => { f.deps.verify = async () => root + '/wiki/Missing'; },
-        (f: ReturnType<typeof fixture>) => { f.deps.direct = async () => { throw Error('overload'); }; },
+        (f: ReturnType<typeof fixture>) => { f.deps.current = async () => false; },
     ]) {
         const f = fixture();
         mutate(f);
-        await assert.rejects(runMetadataImport(parseImportArgs(['--write', '--pairs=Q5:13']), f.deps));
+        await runMetadataImport(parseImportArgs(['--write', '--pairs=Q5:13']), f.deps);
         assert.deepEqual(f.writes, []);
     }
 });
@@ -252,4 +254,183 @@ test('raw edit contains only P53 append, and readback accepts exact revision and
         { ...accepted, claims: { P53: [] } }]) {
         await assert.rejects(confirmMetadataLink(pair, 124, get(entity)), /Q5:13.*124/);
     }
+});
+
+test('automatic full plan verifies each candidate once and holds individual failures, no repeated directory reads per item', async () => {
+    const f = fixture();
+    for (let i = 6; i < 306; i++) {
+        const site = 'https://candidate-' + i + '.wikibase.cloud';
+        const item = structuredClone(f.first.world[0]);
+        item.id = 'Q' + i;
+        item.claims.P1 = [claim('url', site)];
+        item.claims.P49 = [claim('url', site + '/wiki/Main_Page')];
+        item.claims.P54 = [claim('external-id', String(i + 1000))];
+        f.first.world.push(item);
+        f.second.world.push(structuredClone(item));
+        f.first.cloud.push({ id: String(i + 1000), url: site });
+        f.first.metadata.listed.push(record(String(i + 10000), site));
+    }
+    let reads = 0;
+    let verifies = 0;
+    const prior = f.deps.metadata;
+    f.deps.metadata = async () => { reads++; return prior(); };
+    f.deps.verify = async site => {
+        verifies++;
+        if (site.includes('candidate-6.')) return site + '/wiki/Wrong';
+        return new URL('/wiki/Main_Page', site).href;
+    };
+    await runMetadataImport(parseImportArgs(['--limit=all', '--write']), f.deps);
+    assert.equal(f.writes.length, 300);
+    assert.equal(reads, 2);
+    assert.equal(verifies, 301);
+    assert.equal(f.emitted.filter(r => r.action === 'review-verification-failed').length, 1);
+});
+
+test('public Cloud user test names remain eligible, non-Cloud types are held', () => {
+    const data = inputs();
+    const site = 'https://sandbox.wikibase.cloud';
+    data.world[0].claims.P1 = [claim('url', site)];
+    data.world[0].claims.P49 = [claim('url', site + '/wiki/Main_Page')];
+    data.cloud[0].url = site;
+    data.metadata.listed[0] = record('13', site);
+    assert.equal(audit(data).results[0].outcome, 'candidate-link');
+    data.metadata.listed[0].wikibaseType = 'TEST';
+    assert.equal(audit(data).results[0].reason, 'identity-or-status');
+});
+
+test('incomplete refreshed Metadata aborts before verification or edits', async () => {
+    const f = fixture();
+    let reads = 0;
+    const prior = f.deps.metadata;
+    f.deps.metadata = async () => { if (++reads === 2) throw Error('partial'); return prior(); };
+    await assert.rejects(runMetadataImport(parseImportArgs(['--limit=all','--write']), f.deps));
+    assert.deepEqual(f.writes, []);
+});
+
+test('guard reads server-clock overlap, full continuation and external changed entities; ignores exact own revision', async () => {
+    const { createRegistryGuard } = await import('../src/rewrite/sources/metadata-registry.js');
+    const world = inputs().world;
+    const times = ['2026-12-31T09:00:00Z','2026-12-31T09:01:00Z','2026-12-31T09:01:01Z'];
+    const payloads = [
+        { curtimestamp: times[0] },
+        { curtimestamp: times[1], query: { recentchanges: [{ title: 'Item:Q5', revid: 124, timestamp: times[1] }, { title: 'Item:Q9', revid: 32, timestamp: times[1] }] }, continue: { continue: '-||', rccontinue: 'x' } },
+        { curtimestamp: times[2], query: { recentchanges: [{ title: 'Item:Q10', revid: 33, timestamp: times[2] }] } },
+        { entities: { Q9: { id: 'Q9', type: 'item', lastrevid: 32, claims: { P53: [claim('external-id', '13')] } }, Q10: { missing: '' } } },
+    ];
+    const urls: URL[] = [];
+    const guard = createRegistryGuard(async url => {
+        urls.push(new URL(String(url)));
+        return Response.json(payloads.shift());
+    });
+    await guard.begin();
+    const result = await guard.refresh(world, new Map([['Q5',124]]));
+    assert.equal(urls[1].searchParams.get('rcstart'), '2026-12-31T08:58:00Z');
+    assert.equal(urls[2].searchParams.get('rccontinue'), 'x');
+    assert.equal(urls[3].searchParams.get('ids'), 'Q9|Q10');
+    assert.equal(result.changed, 2);
+    assert.equal(audit({ ...inputs(), world: result.world }).results[0].outcome, 'review-existing');
+});
+
+test('guard fails closed on incomplete or repeated recentchanges pages', async () => {
+    const { createRegistryGuard } = await import('../src/rewrite/sources/metadata-registry.js');
+    const timestamp = '2026-12-31T09:00:00Z';
+    let calls = 0;
+    const guard = createRegistryGuard(async () => Response.json(++calls === 1 ? { curtimestamp: timestamp } :
+        { curtimestamp: timestamp, query: { recentchanges: [] }, continue: { continue: '-||', rccontinue: 'repeat' } }));
+    await guard.begin();
+    await assert.rejects(guard.refresh(inputs().world, new Map()), /invalid continuation/);
+});
+
+test('guard holds a newly reused ID or host and continues independent candidates', async () => {
+    const f = fixture();
+    const other = structuredClone(f.first.world[0]);
+    other.id = 'Q6';
+    other.claims.P1 = [claim('url', 'https://another-project.wikibase.cloud')];
+    other.claims.P49 = [claim('url', 'https://another-project.wikibase.cloud/wiki/Main_Page')];
+    other.claims.P54 = [claim('external-id', '8')];
+    f.first.world.push(other);
+    f.second.world.push(structuredClone(other));
+    f.first.cloud.push({ id: '8', url: 'https://another-project.wikibase.cloud' });
+    f.first.metadata.listed.push(record('14', 'https://another-project.wikibase.cloud'));
+    await runMetadataImport(parseImportArgs(['--limit=all','--write']), {
+        ...f.deps,
+        verify: async s => s + '/wiki/Main_Page',
+        guard: {
+            begin: async () => {},
+            refresh: async world => ({ world: [...world, { id: 'Q8', lastrevid: 1, claims: { P53: [claim('external-id', '13')] } }], changed: 1 }),
+        },
+    });
+    assert.deepEqual(f.writes, [{ pair: { item: 'Q6', id: '14' }, revision: 123 }]);
+});
+
+test('siteinfo strict concept base, script path, empty advertised Main Page, redirect and absent Wikibase namespaces', async () => {
+    const { verifyMetadataCandidate } = await import('../src/rewrite/metadata-verify.js');
+    const payload = { query: { general: { server: root, generator: 'MediaWiki 1.43.0', scriptpath: '/w', mainpage: 'Main Page',
+        articlepath: '/wiki/$1', base: root + '/wiki/Main_Page', 'wikibase-conceptbaseuri': root + '/entity/' },
+    namespaces: { 120: { id: 120, defaultcontentmodel: 'wikibase-item' }, 122: { id: 122, defaultcontentmodel: 'wikibase-property' } } } };
+    assert.equal(await verifyMetadataCandidate(root, async (_url, init) => {
+        assert.equal(init?.redirect, 'error');
+        return Response.json(payload);
+    }), root + '/wiki/Main_Page');
+    for (const general of [
+        { scriptpath: '/other' }, { 'wikibase-conceptbaseuri': 'https://different.wikibase.cloud/entity/' },
+        { mainpage: '' }, { base: root + '/wiki/Missing' },
+    ]) {
+        await assert.rejects(verifyMetadataCandidate(root, async () => Response.json({
+            query: { ...payload.query, general: { ...payload.query.general, ...general } },
+        })));
+    }
+    await assert.rejects(verifyMetadataCandidate(root, async () => Response.json({ query: { ...payload.query, namespaces: {} } })));
+    await assert.rejects(verifyMetadataCandidate(root, async () => new Response('', { status: 429 })), /429/);
+});
+
+test('public snapshot transport redirect policy rejects strict identity redirects without changing default', async () => {
+    const { snapshotRedirectTarget } = await import('../src/snapshot-network.js');
+    const current = new URL(root + '/w/api.php');
+    const redirect = new Response(null, { status: 302, headers: { location: '/other' } });
+    assert.equal(snapshotRedirectTarget(current, redirect)?.href, root + '/other');
+    assert.throws(() => snapshotRedirectTarget(current, redirect, 'error'), /Unexpected API redirect/);
+    assert.equal(snapshotRedirectTarget(current, new Response('{}'), 'error'), null);
+});
+
+test('rerunning automatic import on confirmed post-write state does not verify or write the occupied P53 again', async () => {
+    const f = fixture();
+    let verification = 0;
+    const deps = {
+        ...f.deps,
+        world: async () => structuredClone(f.first.world),
+        verify: async () => { verification++; return root + '/wiki/Main_Page'; },
+        write: async (pair: { item: string; id: string }, revision: number) => {
+            const w = f.first.world.find(w => w.id === pair.item)!;
+            w.claims.P53 = [claim('external-id', pair.id)];
+            w.lastrevid = revision + 1;
+            return w.lastrevid;
+        },
+    };
+    await runMetadataImport(parseImportArgs(['--limit=all', '--write']), deps);
+    assert.equal(f.first.world[0].claims.P53[0].mainsnak.datavalue?.value, '13');
+    await runMetadataImport(parseImportArgs(['--limit=all', '--write']), deps);
+    assert.equal(verification, 1);
+    assert.equal(f.emitted.filter(r => r.action === 'linked').length, 1);
+});
+
+test('equivalent MediaWiki title punctuation encoding is accepted but encoded path separators or foreign origins are not', async () => {
+    const { sameMainPageUrl } = await import('../src/rewrite/metadata-verify.js');
+    assert.equal(sameMainPageUrl(root + '/wiki/Project%3AHome', root + '/wiki/Project:Home'), true);
+    assert.equal(sameMainPageUrl(root + '/wiki/Caf%C3%A9', root + '/wiki/Café'), true);
+    assert.equal(sameMainPageUrl(root + '/wiki/A%2FB', root + '/wiki/A/B'), false);
+    assert.equal(sameMainPageUrl(root + '/wiki/Main_Page', 'https://elsewhere.wikibase.cloud/wiki/Main_Page'), false);
+    assert.equal(sameMainPageUrl(root + '/wiki/Main_Page', root + '/wiki/Main_Page?x=1'), false);
+});
+
+test('rate limit honours long Retry-After by stopping incomplete, rather than probing next site', async () => {
+    const { MetadataSiteRateLimit } = await import('../src/rewrite/metadata-verify.js');
+    const f = fixture();
+    let probes = 0;
+    await assert.rejects(runMetadataImport(parseImportArgs(['--limit=all']), {
+        ...f.deps,
+        verify: async () => { probes++; throw new MetadataSiteRateLimit(180_000); },
+    }), /Metadata import incomplete/);
+    assert.equal(probes, 1);
+    assert.ok(f.emitted.some(r=>r.action==='run-incomplete'));
 });

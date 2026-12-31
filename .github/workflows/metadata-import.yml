@@ -1,20 +1,22 @@
 name: Wikibase Metadata import
 
 on:
+  schedule:
+    - cron: '43 3 * * 2'
   workflow_dispatch:
     inputs:
       limit:
-        description: Maximum candidates to verify (1–25)
+        description: Maximum candidates to verify (positive integer or all)
         required: true
-        default: '10'
+        default: 'all'
         type: string
       pairs:
-        description: Reviewed pairs (Q123:456,Q789:101); required for writes
+        description: Reviewed pairs (Q123:456,Q789:101); optional, otherwise all eligible up to limit
         required: false
         default: ''
         type: string
       write:
-        description: Add reviewed P53 links only (no new entities)
+        description: Add verified P53 links only (no new entities)
         default: false
         type: boolean
 
@@ -23,13 +25,13 @@ permissions:
 
 jobs:
   import:
-    if: github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    if: github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.METADATA_IMPORT_SCHEDULED_WRITE == 'true')
     concurrency:
       group: wikibase-world-bot-operations
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -43,11 +45,11 @@ jobs:
           node --import tsx --test test/metadata*.test.ts
       - name: Import Metadata
         env:
-          METADATA_LIMIT: ${{ inputs.limit }}
+          METADATA_LIMIT: ${{ github.event_name == 'schedule' && 'all' || inputs.limit }}
           METADATA_PAIRS: ${{ inputs.pairs }}
-          METADATA_WRITE: ${{ inputs.write }}
-          TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
-          TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
+          METADATA_WRITE: ${{ github.event_name == 'schedule' || inputs.write }}
+          TARGET_WIKIBASE_USERNAME: ${{ (github.event_name == 'schedule' || inputs.write) && secrets.WORLD_USERNAME || '' }}
+          TARGET_WIKIBASE_PASSWORD: ${{ (github.event_name == 'schedule' || inputs.write) && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
           args=("--limit=$METADATA_LIMIT")
@@ -63,10 +65,10 @@ jobs:
           const rows = fs.readFileSync('metadata-import.jsonl', 'utf8').split('\n').filter(Boolean).map(JSON.parse);
           const counts = rows.reduce((acc, r) => { acc[r.action] = (acc[r.action] || 0) + (r.action === 'deferred' ? r.count : 1); return acc; }, {});
           const checked = rows.filter(r => r.action === 'verified-link');
-          const writePairs = checked.map(r => r.item + ':' + r.id).join(',');
+          const writePairs = checked.slice(0, 25).map(r => r.item + ':' + r.id).join(',');
           const text = Object.entries(counts).map(([action, count]) => '- ' + action + ': ' + count).join('\n');
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Wikibase Metadata import\n' + text +
-            '\n\nVerified pairs (inspect the artifact before approving):\n\n`' + writePairs + '`\n\n' +
+            '\n\nFirst 25 verified pairs (full results in the artifact):\n\n`' + writePairs + '`\n\n' +
             'Unmatched sites and ambiguous links are report-only; no creation or deletion.\n');
           JS
       - uses: actions/upload-artifact@v4
