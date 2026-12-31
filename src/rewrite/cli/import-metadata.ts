@@ -6,6 +6,7 @@ import { readCloud, readWorld, safeImportError, createRegistryGuard } from '../s
 import { createCloudRegistryFetch } from '../cloud-registry-fetch.js';
 import { verifyMetadataCandidate } from '../metadata-verify.js';
 import { prepareMetadataLink, confirmMetadataLink } from '../metadata-link-write.js';
+import { observeMetadataWrite, describeWriteError, responseDiagnostic, MetadataWriteDiagnosticError } from '../metadata-write-diagnostics.js';
 import { verifySnapshotRevision } from '../../snapshot-write.js';
 
 export async function runMetadataCli(args: string[], fixture?: { fetch: typeof fetch; siteFetch: typeof fetch }) {
@@ -34,25 +35,26 @@ export async function runMetadataCli(args: string[], fixture?: { fetch: typeof f
         current: edit && (async (pair, revision) => {
             const check = new URL(api);
             check.search = new URLSearchParams({ action: 'wbgetentities', ids: pair.item, props: 'info', redirects: 'no', format: 'json' }).toString();
+            let observed = {};
             try {
                 await verifySnapshotRevision(check, { id: pair.item, lastrevid: revision, site: '', claims: {} }, (input, init) => {
                     const headers = new Headers(init?.headers);
                     headers.set('Cache-Control', 'no-cache');
-                    return registryFetch('pre-write-recheck')(input, { ...init, headers, cache: 'no-store' });
+                    return registryFetch('pre-write-recheck')(input, { ...init, headers, cache: 'no-store' }).then(response => { observed = responseDiagnostic(response); return response; });
                 });
                 return true;
             } catch (error) {
                 if (error instanceof Error && error.message === 'Base revision changed; not writing') return false;
-                throw error;
+                throw new MetadataWriteDiagnosticError({ ...describeWriteError(error), ...observed });
             }
         }),
-        write: edit && (async (pair, revision) => {
+        write: edit && (async (pair, revision) => observeMetadataWrite(async () => {
             const response = await edit.entity.edit(prepareMetadataLink(pair, revision),
                 { summary: 'Link Wikibase Metadata ID (verified exact Cloud site match)' });
             if (response.success !== 1 || response.entity?.id !== pair.item || !Number.isSafeInteger(response.entity.lastrevid) ||
                 response.entity.lastrevid! <= revision) throw Error('Unconfirmed write; check item history before retrying');
             return response.entity.lastrevid!;
-        }),
+        })),
         guard: edit && createRegistryGuard(registryFetch('pre-write-recheck')),
         confirm: (pair, revision) => confirmMetadataLink(pair, revision, registryFetch('pre-write-recheck')),
         emit: row => console.log(JSON.stringify(row)),

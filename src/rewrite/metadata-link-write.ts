@@ -1,4 +1,5 @@
 import { MetadataReadError } from './sources/metadata.js';
+import { describeWriteError, responseDiagnostic, MetadataWriteDiagnosticError } from './metadata-write-diagnostics.js';
 import type { Pair } from './metadata-import-runner.js';
 
 /** Claim-only raw append: no clearing or pre-existing claim GUID. */
@@ -15,11 +16,13 @@ export async function confirmMetadataLink(pair: Pair, revision: number, fetchImp
     const api = new URL('https://wikibase.world/w/api.php');
     api.search = new URLSearchParams({ action: 'wbgetentities', ids: pair.item, props: 'info|claims', redirects: 'no',
         format: 'json', formatversion: '2' }).toString();
-    const failed = () => new MetadataReadError('Readback failed for ' + pair.item + ':' + pair.id + ' after reported revision ' + revision + '; inspect history before retrying');
+    const failed = (diagnostic: Record<string, string | number>) => new MetadataWriteDiagnosticError(diagnostic, 'Readback failed for ' + pair.item + ':' + pair.id + ' after reported revision ' + revision + '; inspect history before retrying');
+    let observed = {};
     try {
         const response = await fetchImpl(api, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30_000),
             headers: { 'User-Agent': 'WikibaseWorld-Addbot-Metadata/1.0 (https://github.com/addshore/wikibase.world)', 'Cache-Control': 'no-cache' } });
-        if (response.status !== 200) throw failed();
+        observed = responseDiagnostic(response);
+        if (response.status !== 200) throw failed({ classification: 'http', ...observed });
         const payload = await response.json();
         const entity = payload?.entities?.[pair.item];
         const claims = entity?.claims?.P53;
@@ -27,6 +30,9 @@ export async function confirmMetadataLink(pair: Pair, revision: number, fetchImp
         if (payload?.error || entity?.id !== pair.item || entity.lastrevid !== revision ||
             claims?.[0]?.rank !== 'normal' || snak?.property !== 'P53' || snak?.snaktype !== 'value' ||
             snak?.datatype !== 'external-id' || snak?.datavalue?.type !== 'string' ||
-            snak?.datavalue?.value !== pair.id) throw failed();
-    } catch { throw failed(); }
+            snak?.datavalue?.value !== pair.id) throw failed({ ...describeWriteError({ body: payload }), classification: payload?.error ? 'mediawiki-api' : 'readback-mismatch', ...observed, ...(Number.isSafeInteger(entity?.lastrevid) && entity.lastrevid > 0 ? { observedRevision: entity.lastrevid } : {}) });
+    } catch (error) {
+        if (error instanceof MetadataWriteDiagnosticError) throw error;
+        throw failed({ ...describeWriteError(error), ...observed });
+    }
 }
