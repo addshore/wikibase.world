@@ -81,6 +81,17 @@ export async function loadMetadata(ids: string[], get: typeof fetch = fetch, sle
     // The list still filters records. Resolve only known, well-formed IDs omitted from it.
     const seen = new Set(listed.map(x => x.id));
     const missing = [...new Set(ids)].filter(id => !seen.has(id));
+    const { extra, unresolved } = await resolveIds(missing, query);
+    return { listed, extra, unresolved };
+}
+
+export async function resolveMetadataIds(ids: string[], get: typeof fetch = fetch, sleep: Sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+    const result = await resolveIds([...new Set(ids)], reader(get, sleep));
+    if (result.unresolved.length) throw new MetadataReadError('Metadata recheck: unresolved direct IDs');
+    return result.extra;
+}
+
+async function resolveIds(missing: string[], query: ReturnType<typeof reader>) {
     const extra: Metadata[] = [];
     const unresolved: string[] = missing.filter(id => !numeric(id));
     const direct = missing.filter(numeric);
@@ -95,5 +106,5 @@ export async function loadMetadata(ids: string[], get: typeof fetch = fetch, sle
             extra.push(row);
         }
     }
-    return { listed, extra, unresolved };
+    return { extra, unresolved };
 }

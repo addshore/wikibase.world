@@ -1,0 +1,67 @@
+import { pathToFileURL } from 'node:url';
+import WBEdit from 'wikibase-edit';
+import { parseImportArgs, runMetadataImport } from '../metadata-import-runner.js';
+import { loadMetadata } from '../sources/metadata.js';
+import { readCloud, readWorld, safeImportError, createRegistryGuard } from '../sources/metadata-registry.js';
+import { createCloudRegistryFetch } from '../cloud-registry-fetch.js';
+import { verifyMetadataCandidate } from '../metadata-verify.js';
+import { prepareMetadataLink, confirmMetadataLink } from '../metadata-link-write.js';
+import { verifySnapshotRevision } from '../../snapshot-write.js';
+
+export async function runMetadataCli(args: string[], fixture?: { fetch: typeof fetch; siteFetch: typeof fetch }) {
+    const options = parseImportArgs(args);
+    if (fixture && options.write) throw Error('Fixture mode is read-only');
+    const get = fixture?.fetch ?? fetch;
+    const sleep = fixture ? async () => {} : undefined;
+    const instance = 'https://wikibase.world';
+    const api = new URL('/w/api.php', instance);
+    const username = process.env.TARGET_WIKIBASE_USERNAME;
+    const password = process.env.TARGET_WIKIBASE_PASSWORD;
+    if (options.write && (!username || !password || (username !== 'Addbot' && !username.startsWith('Addbot@')))) {
+        throw Error('Write mode requires Wikibase World Addbot credentials');
+    }
+    const registryFetch = createCloudRegistryFetch({
+        origin: api.origin, fetch: (url, init) => get(url, { ...init, redirect: 'error' }),
+        ...(sleep && { sleep, now: (() => { let t = Date.now(); return () => t += 2200; })() }),
+    });
+    const edit = options.write ? WBEdit({ instance, wgScriptPath: 'w', credentials: { username: username!, password: password! },
+        bot: true, maxlag: 5, autoRetry: false }) : undefined;
+    await runMetadataImport(options, {
+        world: phase => readWorld(registryFetch(phase)),
+        cloud: () => readCloud(get),
+        metadata: ids => loadMetadata(ids, get, sleep),
+        verify: site => verifyMetadataCandidate(site, fixture?.siteFetch),
+        current: edit && (async (pair, revision) => {
+            const check = new URL(api);
+            check.search = new URLSearchParams({ action: 'wbgetentities', ids: pair.item, props: 'info', redirects: 'no', format: 'json' }).toString();
+            try {
+                await verifySnapshotRevision(check, { id: pair.item, lastrevid: revision, site: '', claims: {} }, (input, init) => {
+                    const headers = new Headers(init?.headers);
+                    headers.set('Cache-Control', 'no-cache');
+                    return registryFetch('pre-write-recheck')(input, { ...init, headers, cache: 'no-store' });
+                });
+                return true;
+            } catch (error) {
+                if (error instanceof Error && error.message === 'Base revision changed; not writing') return false;
+                throw error;
+            }
+        }),
+        write: edit && (async (pair, revision) => {
+            const response = await edit.entity.edit(prepareMetadataLink(pair, revision),
+                { summary: 'Link Wikibase Metadata ID (verified exact Cloud site match)' });
+            if (response.success !== 1 || response.entity?.id !== pair.item || !Number.isSafeInteger(response.entity.lastrevid) ||
+                response.entity.lastrevid! <= revision) throw Error('Unconfirmed write; check item history before retrying');
+            return response.entity.lastrevid!;
+        }),
+        guard: edit && createRegistryGuard(registryFetch('pre-write-recheck')),
+        confirm: (pair, revision) => confirmMetadataLink(pair, revision, registryFetch('pre-write-recheck')),
+        emit: row => console.log(JSON.stringify(row)),
+        backoff: fixture ? async () => {} : ms => new Promise(resolve => setTimeout(resolve, ms)),
+        pause: fixture ? async () => {} : () => new Promise(resolve => setTimeout(resolve, 1_000)),
+        progress: text => console.error(text),
+    });
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) runMetadataCli(process.argv.slice(2)).catch(error => {
+    console.error(safeImportError(error));
+    process.exitCode = 1;
+});

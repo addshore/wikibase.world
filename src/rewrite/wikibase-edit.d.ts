@@ -9,6 +9,7 @@ declare module 'wikibase-edit' {
         wgScriptPath?: string;
         userAgent?: string;
         maxlag?: number;
+        autoRetry?: boolean;
     }
 
     interface EntityCreateResponse {
