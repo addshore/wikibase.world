@@ -57,8 +57,11 @@ matching registry items in the JSONL artifact.
   Existing absence rows are separated in the artifact and Actions summary by
   recommended follow-up:
   - **cloud-domain-check:** uniquely identified current active Cloud wiki on
-    an exact single-label `*.wikibase.cloud` hostname; further direct
-    availability checking is needed.
+    an exact single-label `*.wikibase.cloud` hostname. For HTTPS root URLs,
+    if both the unique hostname and numeric ID are absent, report a
+    review-only `proposedAvailability` of P13 (availability status) →
+    Q57 (offline permanently). The report retains the listing URL and
+    timestamps; even write mode never applies this proposal.
   - **custom-domain-check:** equally unambiguous current Cloud identity on
     a custom/non-default hostname; independent URL and installation
     verification is needed.
