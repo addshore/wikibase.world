@@ -47,7 +47,9 @@ export function prepareSnapshotWrite(target: TargetWiki, observed: Observed): { 
         }
         if ((datatype === 'string' && typeof value !== 'string') ||
             (datatype === 'quantity' && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0))) {
-            throw new Error('Unexpected observation datatype');
+            change.action = 'review';
+            change.reason = 'Unexpected observation datatype';
+            continue;
         }
         const existing = target.claims[property]?.[0];
         if (change.action === 'update') {
@@ -80,13 +82,13 @@ export function prepareSnapshotWrite(target: TargetWiki, observed: Observed): { 
     return { changes, claims };
 }
 
-/** Only software and positively observed supported types can be added. */
+/** Add observed software, supported types and exact counts; never add a heuristic highest ID. */
 export function selectSnapshotWriteClaims(plan: ReturnType<typeof prepareSnapshotWrite>): RawClaim[] {
-    const canAdd = (property: string) => property === 'P12' || softwareProperties.has(property);
+    const canAdd = (property: string) => property === 'P12' || softwareProperties.has(property) || ['P58','P59','P60','P61','P62'].includes(property);
     for (const change of plan.changes) {
         if (change.action !== 'add' || canAdd(change.property)) continue;
         change.action = 'review';
-        change.reason = 'Existing counts only; missing statements need review';
+        change.reason = 'Highest item ID is a heuristic; missing statements need review';
     }
     return plan.claims.filter(claim => claim.id || canAdd(claim.mainsnak.property));
 }

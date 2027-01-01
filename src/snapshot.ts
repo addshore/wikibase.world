@@ -165,6 +165,7 @@ export async function scrapeSnapshot(site: string, fetchImpl: typeof fetch = glo
     const countedFetch: typeof fetch = (input, init) => { requests++; return fetchImpl(input, init); };
     let api: URL | undefined;
     let parsed: ReturnType<typeof parseSiteinfo> | undefined;
+    let siteinfoWarned = false;
     const failures: string[] = [];
     const probes: URL[] = [];
     for (const candidate of apiCandidates(site)) {
@@ -177,6 +178,10 @@ export async function scrapeSnapshot(site: string, fetchImpl: typeof fetch = glo
                 throw new Error('No Wikibase namespaces');
             }
             if (!found.values.P57) throw new Error('No MediaWiki version');
+            siteinfoWarned = data.warnings !== undefined;
+            if (siteinfoWarned || !found.values.P12) {
+                for (const p of ['P59','P60','P61','P62'] as const) delete found.values[p];
+            }
             api = candidate;
             parsed = found;
             break;
@@ -196,12 +201,14 @@ export async function scrapeSnapshot(site: string, fetchImpl: typeof fetch = glo
     if (!api || !parsed) throw new Error(`No working Wikibase API (${failures.join('; ')})`);
     const { values, itemNamespace, propertyNamespace } = parsed;
     const warnings: string[] = [];
+    if (siteinfoWarned) warnings.push('Siteinfo API warnings; counts omitted');
     if (!values.P12) warnings.push('P12 supported entity types unavailable: no unambiguous explicit namespace default content models');
     // Combine the first property page and a recent item creation in a single GET.
     // The creation log is a fallback for quiet sites; not every wiki enables it.
     const metricParams: Query = {};
     const lists: string[] = [];
-    if (propertyNamespace !== undefined) {
+    const countProperties = propertyNamespace !== undefined && !siteinfoWarned && values.P12?.includes('Q52');
+    if (countProperties) {
         lists.push('allpages');
         Object.assign(metricParams, { apnamespace: String(propertyNamespace), aplimit: 'max' });
     }
@@ -210,23 +217,50 @@ export async function scrapeSnapshot(site: string, fetchImpl: typeof fetch = glo
         Object.assign(metricParams, { rcnamespace: String(itemNamespace), rctype: 'new', rclimit: '1', rcprop: 'title' });
     }
     try {
+        if (!lists.length) throw new Error('No unambiguous namespace for metrics');
         const first = await request(api, { list: lists.join('|'), ...metricParams }, countedFetch);
         const latest = (first.query?.recentchanges as Array<{ title?: string }> | undefined)?.[0]?.title;
         const highestCandidate = latest?.match(/(?:^|:)Q(\d+)$/)?.[1];
         if (highestCandidate !== undefined) values.P67 = count(highestCandidate);
-        if (propertyNamespace !== undefined) {
+        if (countProperties) {
             let page = first;
             let total = 0;
             const seen = new Set<string>();
+            const seenPages = new Set<number>();
+            const seenTitles = new Set<string>();
             while (true) {
-                if (page.warnings || !Array.isArray(page.query?.allpages)) { warnings.push('Property count unavailable'); break; }
-                total += page.query.allpages.length;
-                const next = page.continue?.apcontinue;
+                const pages = page.query?.allpages;
+                if (page.warnings !== undefined || !Array.isArray(pages)) {
+                    warnings.push('Property count unavailable or API warnings; omitted'); break;
+                }
+                let malformed = false;
+                for (const entry of pages) {
+                    const { pageid, ns, title } = record(entry);
+                    if (typeof pageid !== 'number' || !Number.isSafeInteger(pageid) || pageid <= 0 ||
+                        ns !== propertyNamespace || typeof title !== 'string' || !title.trim() ||
+                        seenPages.has(pageid) || seenTitles.has(title)) {
+                        malformed = true; break;
+                    }
+                    seenPages.add(pageid);
+                    seenTitles.add(title);
+                }
+                if (malformed) { warnings.push('Property count contains malformed or duplicate pages; omitted'); break; }
+                total += pages.length;
+                const continuation = page.continue;
                 if (total > 50_000) { warnings.push('Property count exceeds safety cap; omitted'); break; }
+                if (continuation !== undefined &&
+                    (!continuation || typeof continuation !== 'object' || Array.isArray(continuation) ||
+                        !Object.keys(continuation).length ||
+                        Object.keys(continuation).some(key => !['continue','apcontinue', ...(page === first ? ['rccontinue'] : [])].includes(key)) ||
+                        Object.values(continuation).some(token => typeof token !== 'string' || !token.trim()) ||
+                        (!continuation.apcontinue && !(page === first && continuation.rccontinue)))) {
+                    warnings.push('Property count malformed continuation; omitted'); break;
+                }
+                const next = continuation?.apcontinue;
                 if (!next) { values.P58 = total; break; }
-                if (total >= 50_000 || seen.has(next)) { warnings.push('Property count incomplete; omitted'); break; }
+                if (total >= 50_000 || seen.size >= 1000 || seen.has(next)) { warnings.push('Property count incomplete; omitted'); break; }
                 seen.add(next);
-                page = await request(api, { list: 'allpages', apnamespace: String(propertyNamespace), aplimit: 'max', apcontinue: next, continue: '-||' }, countedFetch);
+                page = await request(api, { list: 'allpages', apnamespace: String(propertyNamespace), aplimit: 'max', apcontinue: next, continue: continuation?.continue ?? '-||' }, countedFetch);
             }
         }
     } catch (error) {

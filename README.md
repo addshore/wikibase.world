@@ -18,7 +18,7 @@ https://wikibase.world/wiki/Special:Contributions/Addbot
 
 ## Wikibase snapshots
 
-A standalone scrape of eleven properties covering current software, statistics and supported entity types (P12), dry-run by default. Missing software is filled from siteinfo; missing counts require review. P12 is append-only; existing supported-type statements are preserved. See the [job documentation](docs/snapshot.md) and [GitHub Actions workflow](.github/workflows/snapshot.yml). It does not use the rewrite or legacy sync pipelines.
+A standalone scrape of eleven properties covering current software, statistics and supported entity types (P12), dry-run by default. Missing software and verified exact counts are filled; a missing highest item ID requires review. P12 is append-only; existing supported-type statements are preserved. See the [job documentation](docs/snapshot.md) and [GitHub Actions workflow](.github/workflows/snapshot.yml). It does not use the rewrite or legacy sync pipelines.
 
 ## Rewrite
 

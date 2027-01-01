@@ -1,6 +1,6 @@
 # Addbot Wikibase snapshots
 
-Collect current Wikibase software, statistics and supported entity types. Dry-run is the default; explicitly enabled writes add or update software, update existing counts and append confirmed missing supported types on all eligible Wikibases or selected items.
+Collect current Wikibase software, statistics and supported entity types. Dry-run is the default; explicitly enabled writes add or update software, add or update exact counts and append confirmed missing supported types on all eligible Wikibases or selected items.
 This job is independent of the legacy scripts and general synchronizer.
 
 - [GitHub Actions definition](../.github/workflows/snapshot.yml) and [workflow runs](https://github.com/addshore/wikibase.world/actions/workflows/snapshot.yml)
@@ -37,7 +37,7 @@ cross-host redirect or falling back from a nested installation to another
 wiki on the host. It requests `siteinfo` (general, statistics, namespaces),
 then combines the first property page and latest new-item recent change
 into a single API request. Remaining property pages are paginated up to
-50,000; partial counts are omitted. If no recent creation is available, it
+50,000; malformed, duplicate, warned or partial counts are omitted. If no recent creation is available, it
 tries the creation log. Latest creation is a useful heuristic for highest ID;
 lower estimates are flagged rather than replacing the previous high-water mark.
 P12 is inferred only from explicit namespace default content models
@@ -89,7 +89,7 @@ The write step uses the existing Actions secrets `WORLD_USERNAME` and
 `WORLD_PASSWORD` as Addbot, only against Wikibase World. It updates existing
 ordinary statements in one atomic edit per item, with a fresh revision
 check and `baserevid` to detect competing edits. Dry runs apply the same selection as writes.
-Missing counts are review-only. The writer never deletes claims or overwrites
+Missing P58–P62 counts are added when observed and valid, including zero. Missing P67 highest item IDs are review-only since they are heuristic. The writer never deletes claims or overwrites
 sourced, qualified, multi-value, non-normal-rank or unusual quantity claims. Automatic POST retries are disabled to avoid duplicating a claim after a lost write response. Unreachable wikis are skipped. An uncertain
 write stops the run; inspect history before rerunning. No credentials are
 provided to pull requests or read-only runs.

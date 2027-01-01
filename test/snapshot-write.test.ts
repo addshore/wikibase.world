@@ -83,7 +83,7 @@ describe('append-only supported entity types', () => {
         const existing = [entityClaim('Q51', { references: [{ snaks: {} }] }), entityClaim('Q52'), entityClaim('Q120')];
         const t = { ...target, claims: { P12: existing } };
         const before = structuredClone(t);
-        const observed = { P12: ['Q51','Q52','Q53','Q136'] as ('Q51'|'Q52'|'Q53'|'Q136')[], P59: 5 };
+        const observed = { P12: ['Q51','Q52','Q53','Q136'] as ('Q51'|'Q52'|'Q53'|'Q136')[], P67: 5 };
         const plan = prepareSnapshotWrite(t, observed);
         const selected = selectSnapshotWriteClaims(plan);
         assert.deepEqual(selected, ['Q53','Q136'].map(id => ({
@@ -91,15 +91,15 @@ describe('append-only supported entity types', () => {
                 datavalue: { type: 'wikibase-entityid', value: { id, 'entity-type': 'item', 'numeric-id': Number(id.slice(1)) } } },
         })));
         assert.deepEqual(t, before);
-        assert.equal(plan.changes.find(c => c.property === 'P59')?.action, 'review');
+        assert.equal(plan.changes.find(c => c.property === 'P67')?.action, 'review');
         const next = prepareSnapshotWrite({ ...t, claims: { P12: [...existing, ...selected] } }, observed);
         assert.deepEqual(selectSnapshotWriteClaims(next), []);
         assert.equal(next.changes.find(c => c.property === 'P12')?.action, 'same');
     });
-    it('allows positive P12 additions only, never opens missing-count writes', async () => {
-        const p = prepareSnapshotWrite({ ...target, claims: { P57: [claim('P57','1.43','string')] } }, { P12: ['Q51','Q52'], P57: '1.44', P59: 100 });
+    it('allows positive P12 additions only, never adds missing highest item IDs', async () => {
+        const p = prepareSnapshotWrite({ ...target, claims: { P57: [claim('P57','1.43','string')] } }, { P12: ['Q51','Q52'], P57: '1.44', P67: 100 });
         assert.deepEqual(selectSnapshotWriteClaims(p).map(c => c.mainsnak.property), ['P12','P12','P57']);
-        assert.equal(p.changes.find(c => c.property === 'P59')?.action, 'review');
+        assert.equal(p.changes.find(c => c.property === 'P67')?.action, 'review');
     });
     it('holds duplicate, conflicting, non-normal, qualified, malformed, and no-value P12 statements', async () => {
         const q51 = entityClaim('Q51');
@@ -129,13 +129,13 @@ describe('append-only supported entity types', () => {
 
 describe('snapshot software backfill', () => {
     const software = { P57: '1.45.0-wmf.1', P68: '8.3.37', P69: 'mysql', P70: '10.5.15-MariaDB-log' };
-    it('adds the four observed strings once, never missing counts', () => {
-        const plan = prepareSnapshotWrite(target, { ...software, P58: 1, P59: 2, P60: 3, P61: 0, P62: 5, P67: 6 });
+    it('adds the four observed strings once, never missing highest item IDs', () => {
+        const plan = prepareSnapshotWrite(target, { ...software, P67: 6 });
         const selected = selectSnapshotWriteClaims(plan);
         assert.deepEqual(selected, Object.entries(software).map(([property, value]) => ({
             type: 'statement', rank: 'normal', mainsnak: { property, snaktype: 'value', datatype: 'string', datavalue: { type: 'string', value } },
         })));
-        assert.equal(plan.changes.filter(c => c.action === 'review').length, 6);
+        assert.equal(plan.changes.filter(c => c.action === 'review').length, 1);
         const claims = Object.fromEntries(selected.map(c => [c.mainsnak.property, [c]]));
         assert.deepEqual(selectSnapshotWriteClaims(prepareSnapshotWrite({ ...target, claims }, software)), []);
     });
@@ -144,7 +144,7 @@ describe('snapshot software backfill', () => {
         for (const P69 of [[existing, existing], [{ ...existing, rank: 'preferred' }], [{ ...existing, references: [{}] }],
             [{ ...existing, qualifiers: { P1: [{}] } }], [{ mainsnak: { snaktype: 'novalue' } }], null as unknown as []]) {
             const claims = { P57: [claim('P57', '1.43', 'string')], P69 };
-            const plan = prepareSnapshotWrite({ ...target, claims }, { ...software, P12: ['Q51'], P59: 100 });
+            const plan = prepareSnapshotWrite({ ...target, claims }, { ...software, P12: ['Q51'], P67: 100 });
             assert.deepEqual(selectSnapshotWriteClaims(plan).map(c => [c.mainsnak.property, c.id]), [
                 ['P12', undefined], ['P57', 'Q24$P57'], ['P68', undefined], ['P70', undefined],
             ]);
@@ -165,5 +165,29 @@ describe('snapshot software backfill', () => {
         }
         const plan = prepareSnapshotWrite(target, { P68: '8.3.1', P69: 'unknown' });
         assert.deepEqual(selectSnapshotWriteClaims(plan).map(c => c.mainsnak.property), ['P68']);
+    });
+});
+
+describe('exact snapshot count backfill', () => {
+    it('adds each observed nonnegative count once and holds P67', () => {
+        const observed = { P58: 0, P59: 22, P60: 2, P61: 0, P62: 15, P67: 29 };
+        const plan = prepareSnapshotWrite(target, observed);
+        const selected = selectSnapshotWriteClaims(plan);
+        assert.deepEqual(selected.map(c => [c.mainsnak.property, c.mainsnak.datavalue.value]), [
+            ['P58', { amount: '+0', unit: '1' }], ['P59', { amount: '+22', unit: '1' }],
+            ['P60', { amount: '+2', unit: '1' }], ['P61', { amount: '+0', unit: '1' }], ['P62', { amount: '+15', unit: '1' }],
+        ]);
+        assert.equal(plan.changes.find(c => c.property === 'P67')?.action, 'review');
+        const claims = Object.fromEntries(selected.map(c => [c.mainsnak.property, [c]]));
+        assert.deepEqual(selectSnapshotWriteClaims(prepareSnapshotWrite({ ...target, claims }, observed)), []);
+    });
+    it('does not add malformed, absent or protected existing counts', () => {
+        for (const value of [-1, 2.5, Number.MAX_SAFE_INTEGER+1, NaN, Infinity, '0']) {
+            assert.deepEqual(selectSnapshotWriteClaims(prepareSnapshotWrite(target, { P58: value })), []);
+        }
+        for (const P58 of [[claim('P58', { amount: '+0', unit: '1' }, 'quantity', { rank: 'deprecated' })],
+            [{ mainsnak: { snaktype: 'novalue' } }], null as unknown as []]) {
+            assert.deepEqual(selectSnapshotWriteClaims(prepareSnapshotWrite({ ...target, claims: { P58 } }, { P58: 10 })), []);
+        }
     });
 });

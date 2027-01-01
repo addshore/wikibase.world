@@ -25,8 +25,8 @@ describe('standalone snapshot', () => {
         const fetcher: typeof fetch = async (input) => {
             const url = new URL(String(input)); seen.push(url);
             if (seen.length === 1) return respond({ query: fixture });
-            if (seen.length === 2) return respond({ query: { allpages: [{ title: 'Property:P1' }], recentchanges: [{ title: 'Item:Q42' }] }, continue: { continue: '-||', apcontinue: 'P2', lecontinue: 'ignored' } });
-            return respond({ query: { allpages: [{ title: 'Property:P2' }] } });
+            if (seen.length === 2) return respond({ query: { allpages: [{ pageid: 1, ns: 122, title: 'Property:P1' }], recentchanges: [{ title: 'Item:Q42' }] }, continue: { continue: '-||', apcontinue: 'P2', rccontinue: 'ignored' } });
+            return respond({ query: { allpages: [{ pageid: 2, ns: 122, title: 'Property:P2' }] } });
         };
         const result = await scrapeSnapshot('https://wiki.example/', fetcher);
         assert.deepEqual(result.values.P12, ['Q51','Q52']);
@@ -35,13 +35,13 @@ describe('standalone snapshot', () => {
         assert.equal(seen[1].searchParams.get('list'), 'allpages|recentchanges');
         assert.equal(seen[2].searchParams.get('list'), 'allpages');
         assert.equal(seen[2].searchParams.get('apcontinue'), 'P2');
-        assert.equal(seen[2].searchParams.has('lecontinue'), false);
+        assert.equal(seen[2].searchParams.has('rccontinue'), false);
     });
     it('does not count a partial property list or substitute an unrelated latest ID', async () => {
         let calls = 0;
         const result = await scrapeSnapshot('https://wiki.example/', async () => {
             if (++calls === 1) return respond({ query: fixture });
-            if (calls === 2) return respond({ query: { allpages: [{ title: 'Property:P1' }], recentchanges: [{ title: 'Item:Q7/Archive' }] }, continue: { apcontinue: 'P2' } });
+            if (calls === 2) return respond({ query: { allpages: [{ pageid: 1, ns: 122, title: 'Property:P1' }], recentchanges: [{ title: 'Item:Q7/Archive' }] }, continue: { apcontinue: 'P2' } });
             return respond({}, 502);
         });
         assert.equal(result.values.P58, undefined); assert.equal(result.values.P67, undefined); assert.equal(result.values.P57, '1.43.9');
@@ -231,6 +231,40 @@ describe('repository review', () => {
             let calls = 0;
             const result = await scrapeSnapshot(api, async () => ++calls === 1 ? respond({ query: fixture }) : page);
             assert.equal(result.values.P58, expected);
+        }
+    });
+});
+
+describe('validated exact counts', () => {
+    it('rejects partial, duplicate, wrong-namespace or warned property pages', async () => {
+        const entry = { pageid: 1, ns: 122, title: 'Property:P1' };
+        for (const response of [
+            { query: { allpages: [entry, entry] } },
+            { query: { allpages: [{ ...entry, ns: 0 }] } },
+            { query: { allpages: [{ title: 'Property:P1' }] } },
+            { query: { allpages: [entry] }, continue: { apcontinue: '' } },
+            { query: { allpages: [entry] }, continue: { continue: '-||' } },
+            { query: { allpages: [entry] }, warnings: { allpages: { '*': 'truncated' } } },
+            { query: { allpages: [entry] }, continue: { apcontinue: 'P2' } },
+        ]) {
+            let calls = 0;
+            const result = await scrapeSnapshot('https://wiki.example/', async () => {
+                if (++calls === 1) return respond({ query: fixture });
+                if (calls === 2) return respond(response);
+                return respond({ query: { allpages: [entry] } });
+            });
+            assert.equal(result.values.P58, undefined, JSON.stringify(response));
+        }
+    });
+    it('omits warned or ambiguous namespace counts, preserving available software', async () => {
+        for (const response of [
+            { query: fixture, warnings: { siteinfo: { '*': 'unavailable' } } },
+            { query: { ...fixture, namespaces: { ...fixture.namespaces, 124: { id: 124, defaultcontentmodel: 'wikibase-property' } } } },
+        ]) {
+            let calls = 0;
+            const result = await scrapeSnapshot('https://wiki.example/', async () => ++calls === 1 ? respond(response) : respond({ query: { allpages: [], recentchanges: [{ title: 'Item:Q10' }] } }));
+            for (const p of ['P58','P59','P60','P61','P62'] as const) assert.equal(result.values[p], undefined);
+            assert.equal(result.values.P57, '1.43.9');
         }
     });
 });
