@@ -35,18 +35,22 @@ source entities. Use `--exhaustive` to compare against all entity pages.
 ### What the link proves
 
 The question is **does this site link to that installation?**, not whether
-each destination still exists. For each unambiguous online registered
-destination, discovery reads its Action API siteinfo. Successful siteinfo
-responses are reused within the run. It matches the advertised concept
-base and entity namespaces or the article path, without requesting the
-linked pages or sending batches of linked IDs to the destination.
+each destination still exists. Only online sources are scanned. Full discovery
+makes **no requests to destinations**. Instead, match the observed host
+against a single current Wikibase World HTTPS root (preferred, otherwise
+normal), regardless of availability. Historical and shared host collisions
+still block attribution. Check only the exact root (page links), conventional
+`/wiki/Title` and `/entity/ID` routes, and narrowly scoped Wikidata predicate
+and Commons file routes. No custom path guessing, redirect following or
+namespace/existence claims about destinations. Unrecognised routes are held
+individually; they do not invalidate unrelated links from that source.
 
 - A current URL statement pointing at a Commons file, category or a MaRDI
   article is a **statement** link. A used, unambiguous formatter can also
   supply the URL. A formatter declaration alone is not a link.
 - Wikidata's exact `/prop/direct/P…` RDF predicate URLs are recognized
   as a separate direct-property route only for the verified Q1 registry
-  entry, canonical siteinfo and property namespace. They count as link
+  entry and canonical host. They count as link
   evidence, not an assertion that two properties are equivalent. Canonical
   HTTP and exact HTTPS twins count once; unknown RDF paths on other
   installations do not qualify.
@@ -57,10 +61,8 @@ linked pages or sending batches of linked IDs to the destination.
   link. This is not a working-link or entity-equivalence assertion.
   Unrecognised paths, ambiguous hosts and malformed entity routes do not
   qualify. References and qualifiers alone are insufficient.
-- Media repositories such as Commons can be destinations without Item or
-  Property namespaces if they advertise their own Wikibase concept base,
-  a file namespace and the media datatype. This exception never admits
-  them as Item/Property sources.
+- Commons file and category links qualify without admitting Commons
+  as a source with local Item and Property namespaces.
 
 The artifact records the route kind separately from any captured evidence
 of page existence. The standalone [entity audit](link-audit.md) still uses
@@ -127,8 +129,8 @@ It matches **only already-captured rendered rows** against the known
 registry hostnames, reports the old code paths separately, and gives
 reasons when a host-level match lacks modern route evidence or does not
 qualify as a typed positive relationship. Ambiguous hostnames are not
-resolved by arbitrary ordering, and self links, inactive targets, unknown
-target profiles, starter-page holds and disabled categories remain
+resolved by arbitrary ordering, and self links, unknown
+installations, starter-page holds and disabled categories remain
 review-only. The report includes item IDs and counts, never the raw
 captured URLs. It cannot supply any new candidate or trigger an edit.
 Existing P55/P56 claims are not changed. A hostname match is not
@@ -350,9 +352,8 @@ missing page produces an incomplete scan, not a smaller successful sample:
   method publishes counts or treats missing evidence as grounds for removal.
 - Every suspicious ordinary starter page needing source content, in
   50-page batches, using the same conservative starter policy.
-- All matching **unambiguous online registered target installations**,
-  verified via siteinfo. The legacy target entity request/check counters
-  are both zero for new scans. No observed URL is itself fetched.
+- Matching **unambiguous registered destinations**, resolved locally.
+  Target profile and entity request/check counters are zero for new scans.
 
 Entity, rendered protocol, starter and target coverage are reported
 individually. Complete means the selected acquisition scope exhausted
@@ -365,8 +366,8 @@ made during a long scan remain outside a complete-coverage claim. The
 normal manifest/formatter and starter/identity checks still apply; old
 hostname matches alone never become typed relationships.
 
-A normal batch gives each source **up to five minutes**, including
-destination profiles. Enter one explicit QID in `items` to retry a slow
+A normal batch gives each source **up to five minutes**, for
+source acquisition. Enter one explicit QID in `items` to retry a slow
 source with the remaining run budget; `limit=1` alone is not a retry.
 There is no checkpoint. Retries start over. Keep the `revisit` list even
 when advancing the cursor. A nonempty full run with no completed source
@@ -384,8 +385,7 @@ Both cases are incomplete, not evidence that a link is missing.
 A run-wide 40-minute external-request admission deadline (25-second
 per-request maximum, shortened at deadline) leaves time within the one-hour
 workflow to produce the report. Unrecoverable HTTP 429 pauses the affected hosting service for the run (all Cloud sites together, other installations by hostname).
-Malformed/repeated cursors, missing source entities, destination profile
-failures and unfinished phases are marked incomplete, with valid earlier
+Malformed/repeated cursors, missing source entities and unfinished phases are marked incomplete, with valid earlier
 observations retained. A source that cannot be profiled is held. Very
 large sites may need a separate run and still may exceed the runtime
 budget. No incomplete or completed scan authorizes deleting existing links.
@@ -445,7 +445,13 @@ The full scan resolves these links using generator=allpages and prop=iwlinks
 with iwprop=url, respecting continuation, throttling and the same time budget.
 It treats the returned URL as ordinary page evidence, not entity statement
 support, and applies the existing starter filtering. A page/URL already found
-through exturlusage is not counted twice. For interwiki-only page evidence the
+through exturlusage is not counted twice. A resolved `mh:fallenstar` link to
+`https://fallenstar.miraheze.org/wiki/` is evidence of a site-level link,
+but only when the source API provides that exact prefix, wiki name and URL.
+A plain empty article URL is not evidence; an explicit site-root URL on the
+same source page is not counted again. Site-level interwiki API references
+use `iwprefix=mh` and the exact wiki name in `iwtitle`, so the cited link is
+visible even on a page with thousands of other interwiki links. For interwiki-only page evidence the
 reference uses the source page's iwlinks API response, since Special:LinkSearch
 only shows ordinary external URLs. Interwiki coverage is recorded separately.
 

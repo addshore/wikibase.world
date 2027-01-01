@@ -42,7 +42,7 @@ export function reviewLegacyLinks(
             byHost.set(h,ids);
         }
     }
-    const online=new Set(registrySites(world).online.map(e=>e.id));
+    const registered=new Set(registrySites(world).targets.map(e=>e.id));
     const sourceHost=host(source.baseUrl);
     const oldSourceEligible=!!sourceHost&&byHost.get(sourceHost)?.get(source.id)===true;
     type Row={source:string;target:string;oldEventRows:number;oldStandaloneRows:number;oldSyncRows:number;knownHostRows:number;
@@ -85,7 +85,7 @@ export function reviewLegacyLinks(
     for(const row of grouped.values()){
         row.modernEvidenceRows=audit.links.filter(r=>r.target.site===row.target&&r.sourceSite===source.id).length;
         row.modernSelectedTypes=selection.candidates.filter(c=>c.source===source.id&&c.target===row.target).map(c=>c.type).sort();
-        if(row.target!==source.id&&!online.has(row.target))reason(row,'target-not-modern-unambiguous-online-root');
+        if(row.target!==source.id&&!registered.has(row.target))reason(row,'target-not-modern-unambiguous-root');
         else if(row.target!==source.id&&!capturedTargetIds.has(row.target))reason(row,'target-profile-not-captured');
         if(row.modernEvidenceRows===0)reason(row,'no-modern-route-evidence-in-sample');
         else if(!row.modernSelectedTypes.length){
@@ -169,7 +169,7 @@ export function summarizeLegacyDepth(
                     else if(active.size!==1)p.reasons.add('ambiguous-legacy-host; no arbitrary first match');
                     else if(allowed)p.legacyMatch=true;
                     if(kind==='event'&&allowed)p.syncMatch=true;
-                    if(!modernOnline.has(target))p.reasons.add('target-not-modern-unambiguous-online-root');
+                    if(!modernOnline.has(target))p.reasons.add('target-not-modern-unambiguous-root');
                     p.reasons.add('hostname-only; no route or entity verification');
                 }
                 pairs.set(target,p);

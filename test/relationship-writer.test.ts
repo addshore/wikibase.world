@@ -436,3 +436,35 @@ test('interwiki-only page reference resolves the source iwlinks instead of exter
     assert.equal(reference.searchParams.get('iwprop'),'url');
     assert.equal(reference.searchParams.get('pageids'),'100');
 });
+
+test('fresh World guards accept offline destinations, never offline sources or reused roots',async()=>{
+    const f=fixture();
+    f.world[1].claims.P13=[claim('P13','Q72')];
+    assert.equal((await applyForwardLinkPlans(f.report,[],f.deps)).written,2);
+    const g=fixture();
+    g.world[0].claims.P13=[claim('P13','Q72')];
+    assert.equal((await applyForwardLinkPlans(g.report,[],g.deps)).written,0);
+    const h=fixture();
+    h.world[1].claims.P13=[claim('P13','Q72')];
+    h.world.push(entity('Q5',h.proposal.targetRoot,50));
+    assert.equal((await applyForwardLinkPlans(h.report,[],h.deps)).written,0);
+});
+
+test('proven mh site-level interwiki reference is scoped to the exact wiki name',async()=>{
+    const f=fixture();
+    f.proposal.targetRoot='https://fallenstar.miraheze.org';
+    f.world[1]=entity('Q3',f.proposal.targetRoot,30);
+    f.report.proposals[0].evidence[1].targetRoute='site-root';
+    f.proposal.evidence[1].methods.push('interwiki','miraheze-site-interwiki');
+    const result=await applyForwardLinkPlans(f.report,['Q2:P79:Q3'],f.deps);
+    assert.equal(result.written,1);
+    const reference=new URL(String(refUrls(f.edits[0],0)[0]));
+    assert.equal(reference.searchParams.get('iwprefix'),'mh');
+    assert.equal(reference.searchParams.get('iwtitle'),'fallenstar');
+    assert.equal(reference.searchParams.get('pageids'),'100');
+
+    const g=fixture();
+    g.proposal.evidence[1].methods.push('interwiki','miraheze-site-interwiki');
+    g.report.proposals[0].evidence[1].targetRoute='site-root';
+    assert.equal((await applyForwardLinkPlans(g.report,['Q2:P79:Q3'],g.deps)).written,0);
+});

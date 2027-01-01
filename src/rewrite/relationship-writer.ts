@@ -104,6 +104,15 @@ function references(p:Proposal,property:string) {
     const urls=new Set<string>();
     if(!data&&support.methods.includes('interwiki')){
         const params=new URLSearchParams({action:'query',pageids:String(support.sourcePageId),prop:'iwlinks',iwprop:'url',iwlimit:'max',format:'json'});
+        // A site-level Miraheze interwiki link can be buried in tens of
+        // thousands of iwlinks. Use the exact known target's wiki name,
+        // never an untrusted captured title or prefix.
+        if(support.methods.includes('miraheze-site-interwiki')){
+            const name=p.targetRoot?.match(/^https:\/\/([-a-z0-9]+)\.miraheze\.org$/)?.[1];
+            if(!name||support.targetRoute!=='site-root')return;
+            params.set('iwprefix','mh');
+            params.set('iwtitle',name);
+        }
         urls.add(api.href+'?'+params);
     }else if(!data&&path&&p.targetRoot){
         let target:URL;
@@ -278,9 +287,11 @@ export async function applyForwardLinkPlans(report:ForwardLinkReport,allowlist:s
         if(!candidates.length)continue;
         try{
             const world=await deps.registry();
-            const sites=new Map(registrySites(world).online.map(s=>[s.id,s]));
+            const registry=registrySites(world);
+            const currentSource=registry.online.find(s=>s.id===source);
+            const sites=new Map(registry.targets.map(s=>[s.id,s]));
             const ready=candidates.filter(({key,target,p,baseRevision,targetRevision})=>{
-                const s=sites.get(source),t=sites.get(target);
+                const s=currentSource,t=sites.get(target);
                 if(s&&t&&s.baseUrl===p.sourceRoot&&t.baseUrl===p.targetRoot&&
                     s.lastrevid===baseRevision&&t.lastrevid===targetRevision)return true;
                 results.set(key,{key,action:'held',reason:'Registry identity or revision changed'});
@@ -292,7 +303,9 @@ export async function applyForwardLinkPlans(report:ForwardLinkReport,allowlist:s
             const endpoints=new Map(fresh.map(e=>[e.id,e]));
             if(fresh.length!==endpoints.size||fresh.some(e=>!ids.includes(e.id)))throw Error('Unexpected endpoints');
             const merged=world.map(e=>({...e,claims:(endpoints.get(e.id)?.claims??e.claims) as World['claims']}));
-            const checked=new Map(registrySites(merged).online.map(s=>[s.id,s.baseUrl]));
+            const checkedRegistry=registrySites(merged);
+            const checkedSource=checkedRegistry.online.find(s=>s.id===source);
+            const checked=new Map(checkedRegistry.targets.map(s=>[s.id,s.baseUrl]));
             const from=endpoints.get(source);
             const checks=new Map<string,Awaited<ReturnType<typeof checkExisting>>>();
             const links:Addition[]=[];
@@ -301,7 +314,7 @@ export async function applyForwardLinkPlans(report:ForwardLinkReport,allowlist:s
                 if(!from?.claims||!to?.claims||from.lastrevid!==baseRevision||to.lastrevid!==targetRevision){
                     results.set(key,{key,action:'held',reason:'Endpoint changed or unavailable'});continue;
                 }
-                if(checked.get(source)!==p.sourceRoot||checked.get(target)!==p.targetRoot){
+                if(!checkedSource||checkedSource.baseUrl!==p.sourceRoot||checked.get(target)!==p.targetRoot){
                     results.set(key,{key,action:'held',reason:'Endpoint identity no longer verified'});continue;
                 }
                 if(!checks.has(property))checks.set(property,await checkExisting(from,property,world,deps));

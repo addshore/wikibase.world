@@ -6,11 +6,11 @@ const str = (v: unknown): string | undefined => typeof v === 'string' && v.lengt
 const modelKinds: Record<string, string> = { 'wikibase-item': 'item', 'wikibase-property': 'property', 'wikibase-lexeme': 'lexeme', EntitySchema: 'entityschema' };
 const idKind = (id: string) => /^Q[1-9]\d*$/.test(id) ? 'item' : /^P[1-9]\d*$/.test(id) ? 'property' :
     /^L[1-9]\d*$/.test(id) ? 'lexeme' : /^E[1-9]\d*$/.test(id) ? 'entityschema' : undefined;
-export interface RenderedLink { title: string; ns: number; pageid?: number; url: string; capture?: string }
+export interface RenderedLink { title: string; ns: number; pageid?: number; url: string; capture?: string; interwiki?: { prefix:string; title:string } }
 interface Role { property: string; evidence: string }
 export interface PageSource {title:string;ns:number;pageid?:number;wikitext:string;revision?:number}
 export interface LinkSite {
-    id: string; baseUrl: string; siteinfo?: Obj; manifest?: Obj;
+    id: string; baseUrl: string; registryOnly?: boolean; siteinfo?: Obj; manifest?: Obj;
     entities?: Record<string, Obj>; rendered?: RenderedLink[]; pageSources?:PageSource[];
     formatterRoles?: Role[]; targetRoles?: Role[]; captureNotes?: string[]; scan?: boolean;
 }
@@ -88,7 +88,52 @@ function withScheme(target:Target,canonical:URL,twin:boolean,siteRoutes=false):T
             'same exact siteinfo entity route on alternate HTTP(S) scheme; API entity evidence required',
     })};
 }
+function filePage(u:URL,names:(string|undefined)[]){
+    if(u.searchParams.getAll('title').length!==1||u.hash||
+        [...u.searchParams.keys()].some(k=>k!=='title'&&k!=='page')||
+        u.searchParams.getAll('page').length>1||(u.searchParams.has('page')&&!/^[1-9]\d*$/.test(u.searchParams.get('page')!)))return false;
+    const title=u.searchParams.get('title')!.replace(/_/g,' ');
+    return names.some(name=>name&&title.toLowerCase().startsWith(name.toLowerCase()+':'))&&
+        !!title.slice(title.indexOf(':')+1).trim()&&!/[\\\u0000-\u001f\u007f]/.test(title)&&!/:\/\//.test(title);
+}
+// Matching a World URL is evidence of a site relationship, not evidence
+// that this server is up, supports a namespace, or contains a given page.
+// Keep these conventional paths separate from siteinfo-backed entity audits.
+function registryRoute(p:Profile,u:URL,raw:string):Target|undefined{
+    if(u.host!==p.base.host||p.base.pathname!=='/'||p.base.protocol!=='https:')return;
+    const site=p.site.id;
+    const held:Target={kind:'site-path-candidate',site,evidence:'unrecognised route at registered root'};
+    const wikidata=site==='Q1'&&p.base.hostname==='www.wikidata.org';
+    const commons=site==='Q2'&&p.base.hostname==='commons.wikimedia.org';
+    const evidence='current registered root and conventional wiki route';
+    // URL parsing can silently normalise an encoded or malformed host.
+    if(!raw.startsWith(u.origin+'/')&&raw!==u.origin)return held;
+    const noSuffix=u.href===u.origin+u.pathname;
+    if(noSuffix&&u.pathname==='/')return {kind:'site-root',site,evidence};
+    // Preserve the narrowly scoped Commons scan-page route. Never guess a
+    // script location for other installations or accept arbitrary actions.
+    if(commons&&u.pathname==='/w/index.php'&&filePage(u,['File']))return {kind:'page',site,evidence};
+    if(!noSuffix)return held;
+    const direct=wikidata&&u.pathname.match(/^\/prop\/direct\/(P[1-9]\d*)$/);
+    const iri=u.pathname.match(/^\/entity\/([QPLE][1-9]\d*)$/);
+    const page=u.pathname.match(/^\/wiki\/(?:(Item|Property|Lexeme|EntitySchema):)?([QPLE][1-9]\d*)$/);
+    const entity=direct?direct[1]:iri?.[1]??page?.[2];
+    if(entity){
+        if(commons||raw!==u.href||!Number.isSafeInteger(Number(entity.slice(1)))||
+            (page?.[1]&&page[1].toLowerCase()!==idKind(entity)))return held;
+        const canonicalScheme=wikidata&&!page?'http':'https';
+        return {kind:direct?'direct-property':iri?'entity-iri':'entity-page',site,entity,entityKind:idKind(entity),
+            existence:'not-checked',canonicalScheme,...(canonicalScheme!==scheme(u)&&{schemeVariant:'verified'}),evidence};
+    }
+    if(!u.pathname.startsWith('/wiki/'))return held;
+    let title:string;
+    try{title=decodeURIComponent(u.pathname.slice(6)).replace(/_/g,' ');}catch{return held;}
+    if(!title.trim()||title.startsWith('/')||/[\\\u0000-\u001f\u007f?#]/.test(title)||/:\/\//.test(title)||
+        /^(?:item:|property:|lexeme:|entityschema:|[QPLE]\d)/i.test(title))return held;
+    return {kind:'page',site,evidence};
+}
 function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
+    if(p.siteRoutes&&p.site.registryOnly&&p.site.scan===false)return registryRoute(p,u,raw);
     // Wikidata's direct-property IRIs identify RDF predicates, not the
     // property entity IRI itself. Recognise the precise upstream route as
     // link evidence only; don't infer equivalent properties or invent other
@@ -121,16 +166,10 @@ function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
     // MediaWiki's advertised script directory supports canonical File: page
     // links even when a scan-page selector is present (Commons DjVu/PDF).
     // Keep this intentionally narrow: no arbitrary action, redirect, or title.
-    if(p.valid&&p.api&&u.origin===p.base.origin&&u.pathname===p.api.pathname.replace(/api\.php$/,'index.php')&&
-        u.searchParams.getAll('title').length===1&&!u.hash&&
-        [...u.searchParams.keys()].every(k=>k==='title'||k==='page')&&
-        u.searchParams.getAll('page').length<=1&&(!u.searchParams.has('page')||/^[1-9]\d*$/.test(u.searchParams.get('page')!))){
-        const title=u.searchParams.get('title')!.replace(/_/g,' ');
+    if(p.valid&&p.api&&u.origin===p.base.origin&&u.pathname===p.api.pathname.replace(/api\.php$/,'index.php')){
         const file=p.namespaces.get(6);
-        if(file&&[file.name,file.canonical].some(name=>name&&title.toLowerCase().startsWith(name.toLowerCase()+':'))&&
-            title.slice(title.indexOf(':')+1).trim()&&!/[\\\u0000-\u001f\u007f]/.test(title)&&!/:\/\//.test(title)){
+        if(file&&filePage(u,[file.name,file.canonical]))
             return {kind:'page',site:p.site.id,evidence:'advertised MediaWiki File page script route'};
-        }
     }
     if (p.article && (u.origin === p.base.origin||articleTwin)) {
         const [prefix,suffix] = p.article.split('$1');
@@ -163,6 +202,16 @@ function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
     if (/\/(?:entity|wiki)\/(?:[A-Za-z]+:)?[QPLE][1-9]\d*\/?$/.test(u.pathname)) return {kind:'entity-shaped-candidate',site:p.site.id,evidence:'recorded site path but no confirmed entity route'};
     return {kind:'site-path-candidate',site:p.site.id,evidence:'URL under recorded installation path, not an established wiki page'};
 }
+// Miraheze's mh: interwiki form can intentionally name an entire site,
+// with its resolved article path ending in /wiki/. This is not an empty
+// article title if the source API supplies the exact matching wiki name.
+// Do not grant the same exception to ordinary URLs or guessed prefixes.
+function mirahezeInterwikiRoot(link:RenderedLink):string|undefined {
+    const iw=link.interwiki;
+    if(link.capture!=='interwiki'||iw?.prefix!=='mh'||!/^[-a-z0-9]+$/.test(iw.title))return;
+    const root='https://'+iw.title+'.miraheze.org';
+    if(link.url===root+'/wiki/')return root+'/';
+}
 function resolveTarget(profiles: Profile[], raw: string): Target {
     const u = url(raw);
     if (!u) return {kind:'invalid',evidence:'not a clean HTTP(S) URL'};
@@ -189,7 +238,7 @@ function sourcePage(p: Profile, title: string, ns: number, pageid?: number, enti
         ...(rawId && {entity:rawId, revision:Number(entity?.lastrevid)||undefined})};
 }
 type Slot = 'main'|'qualifier'|'reference';
-interface Evidence { method: string; slot?: Slot; property?: string; statement?: string; path?: string; rank?: string; datatype?: string; value?: string; template?: string; roleEvidence?: string; alternatives?: {url:string;target:Target}[]; capture?: string; }
+interface Evidence { method: string; slot?: Slot; property?: string; statement?: string; path?: string; rank?: string; datatype?: string; value?: string; template?: string; roleEvidence?: string; alternatives?: {url:string;target:Target}[]; capture?: string; mirahezeSiteRoot?: boolean; }
 interface LinkRow { sourceSite: string; source: SourcePage; url: string; rawUrls: string[]; target: Target; evidence: Evidence[]; direction: 'same-site'|'outbound'; }
 interface Review {sourceSite:string; source?:SourcePage; property?:string; statement?:string; reason:string; details?:unknown}
 function cleanEntityRoute(raw:string){
@@ -421,12 +470,12 @@ export function auditWikiLinks(input:LinkAuditInput,scope:'entity'|'site'='entit
             const matches=byDestination.get(key)??new Set<LinkRow>();
             matches.add(row);byDestination.set(key,matches);
         };
-        const put=(source:SourcePage,raw:string,evidence:Evidence,targetOverride?:Target)=>{
+        const put=(source:SourcePage,raw:string,evidence:Evidence,targetOverride?:Target,destinationOverride?:string)=>{
             const target=targetOverride??resolveTarget(profiles,raw);
             const normalized=url(raw)?.href??raw;
-            const key=[p.site.id,source.ns,source.title,source.pageid??'',normalized].join('\u0000');
+            const key=[p.site.id,source.ns,source.title,source.pageid??'',destinationOverride??normalized].join('\u0000');
             let row=rows.get(key);
-            if(!row){row={sourceSite:p.site.id,source,url:normalized,rawUrls:[],target,evidence:[],direction:target.site===p.site.id?'same-site':'outbound'};rows.set(key,row);rowOrder.set(row,rowOrder.size);index(row,normalized);}
+            if(!row){row={sourceSite:p.site.id,source,url:normalized,rawUrls:[],target,evidence:[],direction:target.site===p.site.id?'same-site':'outbound'};rows.set(key,row);rowOrder.set(row,rowOrder.size);index(row,destinationOverride??normalized);}
             if(!row.rawUrls.includes(raw))row.rawUrls.push(raw);
             if(!row.evidence.some(e=>JSON.stringify(e)===JSON.stringify(evidence)))row.evidence.push(evidence);
             for(const alternative of evidence.alternatives??[])index(row,alternative.url);
@@ -471,8 +520,13 @@ export function auditWikiLinks(input:LinkAuditInput,scope:'entity'|'site'='entit
                     const target=resolveTarget(profiles,declaredTarget.value);
                     const targetProfile=profiles.find(x=>x.site.id===target.site);
                     const declaredUrl=url(declaredTarget.value);
-                    if(!targetProfile?.concept||!declaredUrl||(!['site-root'].includes(target.kind)&&declaredUrl.href!==targetProfile.concept.href)||!idKind(actual))continue;
-                    const expanded=new URL(actual,targetProfile.concept).href;
+                    if(!targetProfile||!declaredUrl||!idKind(actual))continue;
+                    // Only an explicit concept prefix can supply a missing
+                    // route without siteinfo. Do not invent it from a root.
+                    const concept=targetProfile.concept??(siteRoutes&&targetProfile.site.registryOnly&&
+                        declaredUrl.href===declaredUrl.origin+'/entity/'?declaredUrl:undefined);
+                    if(!concept||(target.kind!=='site-root'&&declaredUrl.href!==concept.href))continue;
+                    const expanded=new URL(actual,concept).href;
                     alternatives.push({url:expanded,target:resolveTarget(profiles,expanded),template:declaredTarget.value,roleEvidence:declaredTarget.evidence});
                 }
                 const distinct=[...new Map(alternatives.map(a=>[a.url,a])).values()];
@@ -494,7 +548,11 @@ export function auditWikiLinks(input:LinkAuditInput,scope:'entity'|'site'='entit
             const source=found&&(!found.pageid||!link.pageid||found.pageid===link.pageid)?found:sourcePage(p,link.title,link.ns,link.pageid);
             const method=source.kind==='page'?'ordinary-page-link':['item','property','lexeme','entityschema'].includes(source.kind)?'entity-rendered-link':'unattributed-rendered-link';
             // Corroborate a structured or formatter alternative without a second edge.
-            const normalized=url(link.url)?.href??link.url;
+            // The root observation deduplicates the mh: site's link with
+            // an ordinary root link from the same page. Keep the actual
+            // resolved URL in the evidence for traceability.
+            const observed=mirahezeInterwikiRoot(link)??link.url;
+            const normalized=url(observed)?.href??observed;
             const match=[...(byDestination.get(destinationKey(source,normalized))??[])]
                 .filter(r=>!r.source.pageid||!source.pageid||r.source.pageid===source.pageid)
                 .sort((a,b)=>rowOrder.get(a)!-rowOrder.get(b)!)[0];
@@ -502,6 +560,9 @@ export function auditWikiLinks(input:LinkAuditInput,scope:'entity'|'site'='entit
                 const corroboration:Evidence={method:'rendered-corroboration',capture:link.capture,value:link.url};
                 if(!match.evidence.some(e=>JSON.stringify(e)===JSON.stringify(corroboration)))match.evidence.push(corroboration);
                 if(!match.rawUrls.includes(link.url))match.rawUrls.push(link.url);
+            }else if(observed!==link.url){
+                const target=resolveTarget(profiles,observed);
+                put(source,link.url,{method,capture:link.capture,value:link.url,mirahezeSiteRoot:true},target,normalized);
             }else put(source,link.url,{method,capture:link.capture});
         }
         for(const d of decl.values())declared.push({site:p.site.id,property:d.property,actualUses:d.uses,scope:'captured snaks only',templates:d.templates,targets:d.targets,invalid:d.invalid,malformedTemplates:d.malformedTemplates});

@@ -67,9 +67,9 @@ export function buildLinkBatch(world:World[],started:number,selection:'all'|'ran
     if(!Number.isSafeInteger(started)||started<=0||!Number.isSafeInteger(size)||size<1)throw Error('Invalid batch settings');
     if(!world.length)throw Error('Empty registry snapshot');
     const cleaned=sanitizeRegistry(world);
-    const {online,held}=registrySites(cleaned);
+    const {online,targets,held}=registrySites(cleaned);
     const original=registrySites(world);
-    if(JSON.stringify(online)!==JSON.stringify(original.online))throw Error('Registry projection changed eligible identity');
+    if(JSON.stringify(online)!==JSON.stringify(original.online)||JSON.stringify(targets)!==JSON.stringify(original.targets))throw Error('Registry projection changed eligible identity');
     const ids=online.map(s=>s.id);
     if(selection==='random'){
         for(let i=ids.length-1;i>0;i--){

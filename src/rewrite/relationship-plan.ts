@@ -21,10 +21,11 @@ function currentValues(claims: unknown): unknown[] {
     return currentClaims(claims).map(c => obj(obj(c).mainsnak).snaktype === 'value' ? value(c) : undefined);
 }
 export interface RegistrySite { id: string; baseUrl: string; lastrevid: number; cloudPacing?: boolean }
-/** Include only unambiguous online Wikibases with public HTTPS root URLs.
+/** A destination only needs an unambiguous current Wikibase identity.
+ * Only an online installation may be scanned as a source.
  * All duplicate recorded roots are held, even if one is online and another
  * is historical. Nonroot installations need explicit manual verification. */
-export function registrySites(world: World[]): { online: RegistrySite[]; held: {id:string;reason:string}[] } {
+export function registrySites(world: World[]): { online: RegistrySite[]; targets: RegistrySite[]; held: {id:string;reason:string}[] } {
     const byRoot = new Map<string, Set<string>>();
     for (const entity of world) {
         // A user, project or extension may have a homepage on a wiki;
@@ -43,22 +44,22 @@ export function registrySites(world: World[]): { online: RegistrySite[]; held: {
         }
     }
 
-    const online: RegistrySite[] = [], held: {id:string;reason:string}[] = [];
+    const online: RegistrySite[] = [], targets: RegistrySite[] = [], held: {id:string;reason:string}[] = [];
     for (const entity of world) {
         if (!itemId(entity.id)||entity.lastrevid===-1) continue;
         if (!currentValues(entity.claims.P3).some(v => obj(v).id === 'Q10')) continue;
         const statuses = currentValues(entity.claims.P13);
-        if (statuses.length !== 1 || obj(statuses[0]).id !== 'Q54') continue;
+        const isOnline = statuses.length === 1 && obj(statuses[0]).id === 'Q54';
 
         const urls = currentValues(entity.claims.P1);
         if (urls.length !== 1 || typeof urls[0] !== 'string' ||
             !/^https:\/\/[a-z0-9.-]+\/?$/i.test(urls[0])) {
-            held.push({id:entity.id,reason:'ambiguous or nonroot HTTPS site URL'});
+            if (isOnline) held.push({id:entity.id,reason:'ambiguous or nonroot HTTPS site URL'});
             continue;
         }
         const u = new URL(urls[0]);
         if (byRoot.get(u.hostname)?.size !== 1) {
-            held.push({id:entity.id,reason:'ambiguous registry hostname'});
+            if (isOnline) held.push({id:entity.id,reason:'ambiguous registry hostname'});
             continue;
         }
         // Current host identifies Cloud custom domains. Historical IDs and
@@ -68,10 +69,12 @@ export function registrySites(world: World[]): { online: RegistrySite[]; held: {
             arr(entity.claims.P54).some(c=>obj(obj(c).mainsnak).snaktype==='value');
         const knownNonCloud=hosts.length===1&&itemId(obj(hosts[0]).id)&&obj(hosts[0]).id!=='Q8';
         const cloudPacing=hosts.some(h=>obj(h).id==='Q8')||(!knownNonCloud&&historicalCloud);
-        online.push({id:entity.id,baseUrl:u.origin,lastrevid:entity.lastrevid,...(cloudPacing&&{cloudPacing})});
+        const site={id:entity.id,baseUrl:u.origin,lastrevid:entity.lastrevid,...(cloudPacing&&{cloudPacing})};
+        targets.push(site);
+        if (isOnline) online.push(site);
     }
     online.sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
-    return { online, held };
+    return { online, targets, held };
 }
 
 export interface RelationshipSchema { dataProperty: 'P55'; communityProperty?: string }
