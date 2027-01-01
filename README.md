@@ -9,7 +9,7 @@ https://wikibase.world/wiki/Special:Contributions/Addbot
 | Workflow | Purpose | Schedule | Trigger |
 | --- | --- | --- | --- |
 | [Wikibase snapshots](docs/snapshot.md) | Software/statistics and supported entity types (manual dry-run by default) | Mondays 03:00 UK | Scheduled writes (all), manual (all or explicit IDs) |
-| [Wikibase Cloud import](docs/cloud-import.md) | Import verified new Cloud sites and review lifecycle changes | Alternate dates from 1 Jan 2027, 12:17 UK | Scheduled writes (350 candidate limit), manual |
+| [Wikibase Cloud import](docs/cloud-import.md) | Import verified new sites and mark confirmed missing default Cloud sites offline | Alternate dates from 1 Jan 2027, 12:17 UK | Scheduled writes (350 new candidates), manual |
 | [Wikibase link discovery](docs/relationship-discovery.md) | Scan data/community links; dry run by default, optional allowlist for verified additions | None | Manual (1–25 sources) |
 | [Miraheze import](docs/miraheze-import.md) | Verify new repositories via WikiDiscover and ManageWiki; report status | None | Manual |
 | Rewrite Wiki Import | Discover/import Google or a URL list | None | Manual |
@@ -30,8 +30,10 @@ existing-item synchronization are added as independently testable steps.
 
 The first replacement paths are wikibase.cloud, Google, Miraheze, and explicit
 URL-list discovery. [Cloud import](docs/cloud-import.md) is now a separate
-workflow with scheduled and manual runs. It creates verified new sites and reports conflicting or absent
-installations for review, never changing existing IDs or statuses. Google creates
+workflow with scheduled and manual runs. It creates verified new sites. Write runs
+can also mark a current default-domain Cloud site permanently offline when two
+complete listings contain neither its hostname nor its numeric ID. Custom domains,
+ambiguous records and possible moves stay in review. Existing IDs never change. Google creates
 items with their domain label, site, and active status. The separate Miraheze importer
 never synchronizes status from banners or assumes an absent wiki is offline.
 `sync:wikis` also scans external links from item/property pages and adds

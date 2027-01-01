@@ -20,7 +20,7 @@ authoritative for on existing items.
 
 | Command | Source | Current behavior |
 | --- | --- | --- |
-| `npm run import:cloud` | wikibase.cloud API | Dedicated [Cloud import](../../docs/cloud-import.md): creates verified new items; reports identity and activity conflicts, no existing-item edits |
+| `npm run import:cloud` | wikibase.cloud API | Dedicated [Cloud import](../../docs/cloud-import.md): creates verified new items; reports conflicts, confirms default-domain deletions before status edits |
 | `npm run import:google` | Google via SerpAPI | Creates new items |
 | `npm run import:miraheze` | WikiDiscover + ManageWiki | [Miraheze import](../../docs/miraheze-import.md): create verified new sites only, status review only |
 | `npm run import:list -- <url...>` | Explicit URL list | Creates new items; supports `--file=path` and `--host=Q…` |
@@ -29,7 +29,7 @@ authoritative for on existing items.
 All commands accept `--limit=N`, `--filter=text`, and `--write`. Without
 `--write`, the pipeline verifies candidates and prints a plan without editing.
 Cloud import always reads the full provider and registry listings before applying
-filters or limiting verification; absence is review-only.
+filters or limiting verification; only confirmed default-domain absence can change status in write mode.
 `sync:wikis` also supports `--action` to run only `software`, `metrics`,
 `hosting`, `links`, `cleanup`, or `activity` updates (`all` is the default).
 Select existing wikis with `--filter`, `--domain`, `--item`, or `--random`;
