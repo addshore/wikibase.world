@@ -6,7 +6,6 @@ import mediawikiVersionProcessor from './mediawiki-version.js';
 import activityStatusProcessor from './activity-status.js';
 import labelsDescriptionsProcessor from './labels-descriptions.js';
 import urlNormalizerProcessor from './url-normalizer.js';
-import wikiLinksProcessor from './wiki-links.js';
 import lastEditProcessor from './last-edit.js';
 
 export const processors = [
@@ -14,7 +13,6 @@ export const processors = [
     activityStatusProcessor,
     labelsDescriptionsProcessor,
     urlNormalizerProcessor,
-    wikiLinksProcessor,
     lastEditProcessor,
 ];
 
@@ -33,7 +31,6 @@ export {
     activityStatusProcessor,
     labelsDescriptionsProcessor,
     urlNormalizerProcessor,
-    wikiLinksProcessor,
 };
 
 export default { registerAllWikiProcessors, processors };

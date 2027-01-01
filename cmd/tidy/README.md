@@ -57,14 +57,8 @@ Load Wikibase manifest data from REST API.
 node cmd/tidy/fetch-manifest.js [filter]
 ```
 
-### `fetch-external-links.js`
-Find wiki-to-wiki links.
-- Fetches external links from each wiki
-- Creates links (P55/P56) between wikis
-
-```bash
-node cmd/tidy/fetch-external-links.js [filter]
-```
+Link discovery has moved to the [dedicated workflow](../../docs/relationship-discovery.md).
+The old `fetch-external-links.js` command exits without scanning or editing.
 
 ## Running All Scripts
 
@@ -81,9 +75,6 @@ node cmd/tidy/fetch-manifest.js
 
 # Host identification (slower due to DNS)
 node cmd/tidy/fetch-reverse-dns.js
-
-# Link discovery (can be slow)
-node cmd/tidy/fetch-external-links.js
 ```
 
 Or run them in parallel for maximum speed:

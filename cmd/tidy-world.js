@@ -29,28 +29,8 @@ if (scriptFilter !== undefined) {
     console.log(`🚀 Running with script filter: ${scriptFilter}`);
 }
 
-// World context (shared data about known wikis)
-let worldContext = {
-    worldWikis: [],
-    worldWikiURLs: [],
-    worldWikiDomains: [],
-    worldWikiItems: [],
-};
-
 // Known world properties
 const WIKIBASE_METADATA_PROPERTY = 'P53';
-
-/**
- * Initialize world context by querying known wikis
- */
-async function initializeWorldContext() {
-    console.log('🌍 Loading world context...');
-    worldContext.worldWikis = await world.sparql.wikis();
-    worldContext.worldWikiURLs = worldContext.worldWikis.map(wiki => wiki.site);
-    worldContext.worldWikiDomains = worldContext.worldWikiURLs.map(url => new URL(url).hostname);
-    worldContext.worldWikiItems = worldContext.worldWikis.map(wiki => wiki.item);
-    console.log(`   Found ${worldContext.worldWikis.length} known wikis`);
-}
 
 /**
  * Setup the core event flow for wiki discovery and processing
@@ -123,13 +103,7 @@ function setupEventFlow() {
             try {
                 await buildWikiContext(wiki, response);
                 
-                // Emit context ready event with all processors can listen to
-                eventBus.emit(Events.WIKI_CONTEXT_READY, { 
-                    wiki, 
-                    response, 
-                    queues,
-                    worldContext 
-                });
+                eventBus.emit(Events.WIKI_CONTEXT_READY, { wiki, response, queues });
             } catch (e) {
                 console.log(`❌ Failed to build context for ${wiki.site}: ${e.message}`);
             }
@@ -280,9 +254,6 @@ async function waitForQueues() {
 async function startTidy() {
     console.log('🧹 Starting Tidy World v2');
     console.log('');
-    
-    // Initialize world context
-    await initializeWorldContext();
     
     // Setup event flow
     setupEventFlow();

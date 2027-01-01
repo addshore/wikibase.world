@@ -1,6 +1,6 @@
 # Local Wikibase link evidence audit
 
-This is a **read-only local prototype**, separate from the existing host-only
+This is a **read-only local prototype**, separate from the retired host-only
 external-links synchronizer. It does not connect to a wiki, fetch any linked
 URL, authenticate, create items, write relationships or publish a workflow.
 It processes explicitly captured Action API responses and property/manifest

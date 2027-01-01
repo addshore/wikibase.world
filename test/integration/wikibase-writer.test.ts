@@ -406,16 +406,13 @@ describe('local Wikibase integration', () => {
             { item: 'Q1', site: instance },
             {
                 targetInstance: instance,
-                knownWikis: [
-                    { item: 'Q1', site: instance },
-                    { item: 'Q2', site: 'https://not-linked.example' },
-                ],
             },
         );
         assert.equal(plan.status, 'ready');
         if (plan.status !== 'ready') return;
 
         const values = new Map(plan.syncs.map(sync => [sync.property, sync.value]));
+        assert.ok(!values.has('P55') && !values.has('P56') && !values.has('P79'));
         assert.equal(values.get('P57'), '1.43.9');
         assert.equal(values.get('P13'), 'Q54');
         assert.ok(values.has('P68'));
@@ -433,7 +430,6 @@ describe('local Wikibase integration', () => {
             { item: 'Q1', site: instance },
             {
                 targetInstance: instance,
-                knownWikis: [{ item: 'Q1', site: instance }],
                 action: 'software',
             },
         );
@@ -447,14 +443,12 @@ describe('local Wikibase integration', () => {
                 ['P57', 'P68', 'P69', 'P70'].includes(sync.property),
             ));
             assert.deepEqual(softwarePlan.entitySyncs, []);
-            assert.deepEqual(softwarePlan.relatedSyncs, []);
         }
 
         const metricsPlan = await planWikiSync(
             { item: 'Q1', site: instance },
             {
                 targetInstance: instance,
-                knownWikis: [{ item: 'Q1', site: instance }],
                 action: 'metrics',
             },
         );
@@ -466,7 +460,6 @@ describe('local Wikibase integration', () => {
                 ['P58', 'P59', 'P60', 'P61', 'P62', 'P67'].includes(sync.property),
             ));
             assert.deepEqual(metricsPlan.entitySyncs, []);
-            assert.deepEqual(metricsPlan.relatedSyncs, []);
         }
 
         const existingStatusPlan = await planWikiSync({

@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import {
     fetchExternalLinkDomains,
     planWikiLinkSyncs,
-} from '../src/rewrite/external-links.js';
+} from './helpers/legacy-external-links.js';
 
 describe('external wiki links', () => {
     it('paginates external URL usage and excludes internal or ignored domains', async () => {

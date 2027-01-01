@@ -6,12 +6,6 @@ import {
     type EntityMetadataSync,
 } from './entity-metadata.js';
 import { lookupReverseDns, planHostClaimSyncs } from './host-detection.js';
-import {
-    fetchExternalLinkDomains,
-    IGNORED_EXTERNAL_LINK_HOSTS,
-    planWikiLinkSyncs,
-    type WikiLinkSync,
-} from './external-links.js';
 import { mediaWikiWikibaseVerifier } from './verifier.js';
 import {
     extractMediaWikiVersion,
@@ -32,7 +26,6 @@ export type WikiSyncPlan =
         status: 'ready';
         syncs: WikiClaimSync[];
         entitySyncs: EntityMetadataSync[];
-        relatedSyncs: WikiLinkSync[];
         warnings: string[];
     };
 
@@ -41,7 +34,6 @@ export const WIKI_SYNC_ACTIONS = [
     'software',
     'metrics',
     'hosting',
-    'links',
     'cleanup',
     'activity',
 ] as const;
@@ -53,7 +45,6 @@ export interface WikiSyncPlanOptions {
     verifier?: WikiVerifier;
     timeoutMs?: number;
     targetInstance?: string;
-    knownWikis?: KnownWiki[];
     reverseDnsLookup?: typeof lookupReverseDns;
     action?: WikiSyncAction;
 }
@@ -65,7 +56,6 @@ export async function planWikiSync(
         verifier = mediaWikiWikibaseVerifier,
         timeoutMs = 60_000,
         targetInstance,
-        knownWikis = [],
         reverseDnsLookup = lookupReverseDns,
         action = 'all',
     }: WikiSyncPlanOptions = {},
@@ -292,27 +282,10 @@ export async function planWikiSync(
         }
     }
 
-    let relatedSyncs: WikiLinkSync[] = [];
-    if (
-        includes('links') &&
-        !IGNORED_EXTERNAL_LINK_HOSTS.has(new URL(api.endpoint).hostname.toLowerCase())
-    ) {
-        try {
-            const externalLinks = await fetchExternalLinkDomains(api.endpoint, { fetch: fetchImpl, signal });
-            if (externalLinks.truncated) {
-                warnings.push(`External link scan for ${wiki.site} reached its page limit`);
-            }
-            relatedSyncs = planWikiLinkSyncs(wiki, externalLinks.domains, knownWikis);
-        } catch (error) {
-            warnings.push(`External wiki links unavailable: ${errorMessage(error)}`);
-        }
-    }
-
     return {
         status: 'ready',
         syncs,
         entitySyncs,
-        relatedSyncs,
         warnings,
     };
 }

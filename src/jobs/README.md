@@ -25,7 +25,6 @@ src/
     │   ├── inception.js    # Fetches wiki inception date
     │   ├── manifest.js     # Fetches Wikibase manifest
     │   ├── entity-counts.js# Fetches property/item counts
-    │   ├── external-links.js # Fetches external URLs
     │   └── reverse-dns.js  # Reverse DNS lookup utility
     └── processors/         # Event processors (listen & emit edits)
         ├── index.js
@@ -47,9 +46,10 @@ src/
             ├── mediawiki-version.js  # P57 - MW version
             ├── activity-status.js    # P13 - Activity status
             ├── labels-descriptions.js # Labels & descriptions
-            ├── url-normalizer.js     # P1 - URL normalization
-            └── wiki-links.js         # P55/P56 - Wiki links
+            └── url-normalizer.js     # P1 - URL normalization
 ```
+
+Wiki links are handled separately by [link discovery](../../docs/relationship-discovery.md).
 
 ## Event Flow
 
@@ -73,7 +73,6 @@ wiki.data.inception ─────► inception processor
 wiki.data.manifest ──────► (future processors)
 wiki.data.property-count → property count processor
 wiki.data.max-item-id ───► max item ID processor
-wiki.data.external-links → wiki links processor
 ```
 
 ## Adding a New Processor

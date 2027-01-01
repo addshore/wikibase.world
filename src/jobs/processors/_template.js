@@ -66,7 +66,6 @@ export function process({ wiki, siteinfo, queues }) {
  * - Events.DATA_MANIFEST - After manifest is fetched
  * - Events.DATA_PROPERTY_COUNT - After property count is calculated
  * - Events.DATA_MAX_ITEM_ID - After max item ID is calculated
- * - Events.DATA_EXTERNAL_LINKS - After external links are collected
  * - Events.WIKI_CONTEXT_READY - After all basic wiki context is built
  */
 export function register() {

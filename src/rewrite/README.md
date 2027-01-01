@@ -24,20 +24,22 @@ authoritative for on existing items.
 | `npm run import:google` | Google via SerpAPI | Creates new items |
 | `npm run import:miraheze` | WikiDiscover + ManageWiki | [Miraheze import](../../docs/miraheze-import.md): create verified new sites only, status review only |
 | `npm run import:list -- <url...>` | Explicit URL list | Creates new items; supports `--file=path` and `--host=Q…` |
-| `npm run sync:wikis` | Existing Wikibase items | Syncs P1/P5/P13/P55–P62/P67–P70/P73, English descriptions, malformed aliases, and host metadata |
+| `npm run sync:wikis` | Existing Wikibase items | Syncs P1/P5/P13/P57–P62/P67–P70/P73, English descriptions, malformed aliases, and host metadata |
 
 All commands accept `--limit=N`, `--filter=text`, and `--write`. Without
 `--write`, the pipeline verifies candidates and prints a plan without editing.
 Cloud import always reads the full provider and registry listings before applying
 filters or limiting verification; only confirmed default-domain absence can change status in write mode.
 `sync:wikis` also supports `--action` to run only `software`, `metrics`,
-`hosting`, `links`, `cleanup`, or `activity` updates (`all` is the default).
+`hosting`, `cleanup`, or `activity` updates (`all` is the default).
+Use [link discovery](../../docs/relationship-discovery.md) for relationships instead;
+`all` excludes them and `--action=links` is retired.
 Select existing wikis with `--filter`, `--domain`, `--item`, or `--random`;
 `--limit` caps the selected set. Domain matching includes subdomains, and an
 item ID must be an exact Q-ID. Activity sync never replaces an existing status.
 `Rewrite Wiki Import` runs Google or URL-list discovery;
 `Rewrite Wiki Sync` processes existing items. Sync can run all updates or focus
-on software/version, metrics, hosting, links, page metadata cleanup, or activity
+on software/version, metrics, hosting, page metadata cleanup, or activity
 dates/status. Both workflows are manual-only, limited to 25 items by default,
 and dry-run unless `write` is checked. Sync targets can be selected by site
 substring, hostname (including subdomains), exact item ID, or random sample;
@@ -82,7 +84,7 @@ explicit `--write` flag.
 ## Migration status
 
 The source adapters, generic claim reconciler, and `sync:wikis` cover only part
-of the legacy behavior. `sync:wikis` currently handles P1, P5, P13, P55–P62,
+of the legacy behavior. `sync:wikis` currently handles P1, P5, P13, P57–P62,
 P67–P70 and P73, English descriptions, malformed alias cleanup, and host
 claim mappings for Cloud, Professional Wiki, Miraheze/Wikitide, and WMF Labs.
 The Wikibase metadata lookup remains disabled (upstream issue 148 reports
