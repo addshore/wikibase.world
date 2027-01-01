@@ -3,18 +3,28 @@ name: Wikibase link discovery
 on:
   workflow_dispatch:
     inputs:
+      selection:
+        description: "Auto = random unless Items or After supplied. All uses the batch matrix."
+        type: choice
+        options:
+          - auto
+          - random
+          - sequential
+          - explicit
+          - all
+        default: auto
       limit:
-        description: Wikis to scan (1–25). Up to 5 minutes each in a batch.
+        description: "Random limit 1–6400 (default 5; >25 uses matrix). Sequential/explicit 1–25. All ignores default 5."
         required: true
         default: '5'
         type: string
       after:
-        description: Resume after this source QID (from previous report)
+        description: "Sequential: start after this QID (optional; blank starts at beginning)"
         required: false
         default: ''
         type: string
       items:
-        description: Or provide source QIDs (comma-separated). One explicit QID gets up to 40 minutes.
+        description: "Explicit: source QIDs (comma-separated). One explicit QID gets up to 40 minutes."
         required: false
         default: ''
         type: string
@@ -57,8 +67,56 @@ concurrency:
   queue: max
 
 jobs:
-  discover-links:
+  route:
     if: github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+      route: ${{ steps.route.outputs.route }}
+      limit: ${{ steps.route.outputs.limit }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: route
+        env:
+          SELECTION: ${{ inputs.selection }}
+          LIMIT: ${{ inputs.limit }}
+          AFTER: ${{ inputs.after }}
+          ITEMS: ${{ inputs.items }}
+          DATA_LINKS: ${{ inputs.data_links }}
+          COMMUNITY_LINKS: ${{ inputs.community_links }}
+          LEGACY_PAGES: ${{ inputs.legacy_pages }}
+          EXHAUSTIVE: ${{ inputs.exhaustive }}
+          WRITE: ${{ inputs.write }}
+          ALLOWLIST: ${{ inputs.allowlist }}
+        run: |
+          source .github/scripts/link-discovery-inputs.sh
+          link_discovery_inputs
+          echo "mode=$SELECTION" >> "$GITHUB_OUTPUT"
+          echo "route=$ROUTE" >> "$GITHUB_OUTPUT"
+          if [[ "$ROUTE" == matrix && "$SELECTION" == random ]]; then
+            echo "limit=$LIMIT" >> "$GITHUB_OUTPUT"
+          else
+            echo "limit=" >> "$GITHUB_OUTPUT"
+          fi
+
+  discover-matrix:
+    needs: route
+    if: needs.route.outputs.route == 'matrix'
+    uses: ./.github/workflows/link-discovery-matrix.yml
+    with:
+      selection: ${{ needs.route.outputs.mode }}
+      limit: ${{ needs.route.outputs.limit }}
+      data_links: ${{ inputs.data_links }}
+      community_links: ${{ inputs.community_links }}
+      write: ${{ inputs.write }}
+    secrets:
+      WORLD_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
+      WORLD_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
+
+  discover-links:
+    needs: route
+    if: needs.route.outputs.route == 'single' && github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
     concurrency:
       group: wikibase-world-bot-operations
       cancel-in-progress: false
@@ -76,9 +134,10 @@ jobs:
         run: |
           npm run typecheck
           npm run lint
-          node --import tsx --test test/link-audit.test.ts test/relationship-discovery.test.ts test/relationship-writer.test.ts test/legacy-link-review.test.ts test/legacy-link-depth.test.ts test/recorded-links.test.ts test/formatter-role-discovery.test.ts test/full-link-discovery.test.ts
+          node --import tsx --test test/link-audit.test.ts test/relationship-discovery.test.ts test/relationship-writer.test.ts test/legacy-link-review.test.ts test/legacy-link-depth.test.ts test/recorded-links.test.ts test/formatter-role-discovery.test.ts test/full-link-discovery.test.ts test/workflow-inputs.test.ts
       - name: Plan links and optionally add verified selected claims
         env:
+          SELECTION: ${{ needs.route.outputs.mode }}
           LIMIT: ${{ inputs.limit }}
           AFTER: ${{ inputs.after }}
           ITEMS: ${{ inputs.items }}
@@ -92,15 +151,8 @@ jobs:
           TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
-          source .github/scripts/trim-inputs.sh
-          trim_inputs LIMIT AFTER ITEMS ALLOWLIST LEGACY_PAGES
-          args=("--limit=$LIMIT" "--data-links=$DATA_LINKS" "--community-links=$COMMUNITY_LINKS")
-          if [[ -n "$AFTER" ]]; then args+=("--after=$AFTER"); fi
-          if [[ -n "$ITEMS" ]]; then args+=("--items=$ITEMS"); fi
-          if [[ -n "$ALLOWLIST" ]]; then args+=("--allowlist=$ALLOWLIST"); fi
-          if [[ -n "$LEGACY_PAGES" ]]; then args+=("--legacy-pages=$LEGACY_PAGES"); fi
-          if [[ "$EXHAUSTIVE" == "true" ]]; then args+=(--exhaustive); fi
-          if [[ "$WRITE" == "true" ]]; then args+=(--write); fi
+          source .github/scripts/link-discovery-inputs.sh
+          link_discovery_inputs
           node --import tsx src/rewrite/cli/discover-links.ts "${args[@]}" > link-discovery.json
       - name: Summarize results
         if: always()
@@ -122,9 +174,10 @@ jobs:
                 const i=s.fullCoverage.index;
                 return '- '+s.id+': '+i.properties+' properties queried/planned, '+i.pages+' backlink pages, '+i.rows+' rows, '+i.candidates+' unique non-property candidates ('+i.status+')';
               })] : []),
-            'Source selection: ' + (report.selected.join(', ') || 'none'),
-            'Next after: ' + (report.nextAfter ?? 'explicit source selection'),
-            'Remaining eligible sources: ' + (report.remaining ?? 'explicit source selection'),
+            'Selection mode: ' + report.options.selection,
+            'Selected sources: ' + (report.selected.join(', ') || 'none'),
+            'Next after: ' + (report.nextAfter ?? 'not a sequential selection'),
+            'Remaining eligible sources: ' + (report.remaining ?? 'not a sequential selection'),
             'Completed source acquisitions: ' + (report.completed.join(', ') || 'none'),
             'Incomplete / legacy / held; revisit as needed: ' + (report.revisit.join(', ') || 'none'),
             ...(report.options.full && report.selected.length && !report.completed.length

@@ -1,0 +1,165 @@
+name: Wikibase link discovery matrix (internal)
+
+on:
+  workflow_call:
+    inputs:
+      selection:
+        type: string
+        required: true
+      limit:
+        type: string
+        required: true
+      data_links:
+        type: boolean
+        required: true
+      community_links:
+        type: boolean
+        required: true
+      write:
+        type: boolean
+        required: true
+    secrets:
+      WORLD_USERNAME:
+        required: false
+      WORLD_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+# Both manual entry points acquire the same workflow-level lock.
+# Never repeat the lock in this reusable workflow: the caller already
+# holds it while these jobs run, including any queued matrix children.
+jobs:
+  plan:
+    if: github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+      plan_name: ${{ steps.plan.outputs.plan_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: |
+          npm run typecheck
+          npm run lint
+          node --import tsx --test test/link-batch.test.ts test/full-link-discovery.test.ts test/relationship-writer.test.ts test/workflow-inputs.test.ts
+      - name: Select and partition sources
+        id: plan
+        env:
+          SELECTION: ${{ inputs.selection }}
+          LIMIT: ${{ inputs.limit }}
+          DATA_LINKS: ${{ inputs.data_links }}
+          COMMUNITY_LINKS: ${{ inputs.community_links }}
+        run: |
+          source .github/scripts/trim-inputs.sh
+          if [[ "$DATA_LINKS" != "true" && "$COMMUNITY_LINKS" != "true" ]]; then echo "Select data links, community links, or both."; exit 1; fi
+          if [[ "$SELECTION" == "random" ]]; then trim_inputs LIMIT; LIMIT="${LIMIT:-250}"; fi
+          node --import tsx src/rewrite/cli/link-batch.ts plan "$SELECTION" "$LIMIT" plan.json
+          echo "plan_name=link-batch-plan-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.plan.outputs.plan_name }}
+          path: plan.json
+          if-no-files-found: error
+          retention-days: 35
+
+  scan:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.plan_name }}
+      - name: Scan and optionally write source-by-source
+        env:
+          SHARD: ${{ matrix.shard }}
+          WRITE: ${{ inputs.write }}
+          DATA_LINKS: ${{ inputs.data_links }}
+          COMMUNITY_LINKS: ${{ inputs.community_links }}
+          TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
+          TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
+        run: node --import tsx src/rewrite/cli/link-batch.ts worker plan.json "$SHARD" evidence "$WRITE" "--data-links=$DATA_LINKS" "--community-links=$COMMUNITY_LINKS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ needs.plan.outputs.plan_name }}-evidence-${{ matrix.shard }}
+          path: |
+            evidence/*.json
+            !evidence/summary.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 35
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ needs.plan.outputs.plan_name }}-summary-${{ matrix.shard }}
+          path: evidence/summary.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 35
+
+  summarize:
+    needs: [plan, scan]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.plan_name }}
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.count != '0'
+        with:
+          pattern: ${{ needs.plan.outputs.plan_name }}-summary-*
+          path: shards
+      - name: Summarize (never write)
+        env:
+          PLAN_NAME: ${{ needs.plan.outputs.plan_name }}
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const p=JSON.parse(fs.readFileSync('plan.json','utf8'));
+          const completed=[],revisit=[];
+          let written=0,proposed=0,review=0,missing=0;
+          for(const shard of p.shards){
+            const f='shards/'+process.env.PLAN_NAME+'-summary-'+shard.shard+'/summary.json';
+            if(!fs.existsSync(f)){missing++;revisit.push(...shard.items);continue;}
+            const s=JSON.parse(fs.readFileSync(f,'utf8'));
+            const ok=new Set(s.completed.filter(id=>shard.items.includes(id)));
+            completed.push(...ok);
+            revisit.push(...shard.items.filter(id=>!ok.has(id)));
+            written+=s.written;
+            proposed+=s.proposed;
+            review+=s.review;
+          }
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,[
+            '## Batch link discovery',
+            'Completed: '+completed.length+'/'+p.selected.length+'; '+p.eligible+' initially eligible.',
+            'Eligible proposed additions: '+proposed,
+            'Pairs needing review: '+review,
+            'Statements written: '+written,
+            'Missing shard reports: '+missing,
+            'Revisit (held, incomplete, failed, or not reached): '+(revisit.join(', ')||'none'),
+            'Counts are diagnostic only; no absence authorizes removal.'
+          ].join('\n\n')+'\n');
+          JS

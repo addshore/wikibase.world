@@ -1,10 +1,10 @@
 # Wikibase link discovery workflow
 
-The manual workflow scans five source registry Wikibases by default
-(1–25 configurable), with independent data and community checkboxes.
+By default the manual workflow picks five distinct eligible wikis at random.
+Set the limit to choose a different number, or select All. The two checkboxes
+control statement links and page links independently.
 The default is a **property-first dry run**, with no credentials. Limit is a count
-of wikis, never a per-wiki sample budget. An explicit write run scans the
-same scope again. Only completed sources can produce eligible keys. A positively observed
+of wikis, never a per-wiki sample budget. To repeat a specific selection for writing, use the reported QIDs in Items. Only completed sources can produce eligible keys. A positively observed
 source → target data link belongs to P55 (links to Wikibase via statements);
 a positively observed community link belongs separately to P79 (links to
 Wikibase via wiki pages). Neither type is a subset of the other; a pair
@@ -13,11 +13,16 @@ only: no inverse additions or changes are approved in this pilot.
 Historic P55 with page-only evidence is flagged for review, not
 silently treated as an old data link or migrated.
 
-Source order is stable ascending item number. Use the reported `nextAfter`
+Auto chooses Random if Items and After are blank, Explicit if Items are supplied, or Sequential if After is supplied.
+Sequential source order is stable ascending item number (blank After starts at the beginning). Use the reported `nextAfter`
 as the next run's `after`; or select exact QIDs in `items` to revisit a
 partial/failed source. The cursor is a source selection cursor only, **not a
 proof of complete claim enumeration**. Check `completed`, `incomplete`
 and `held` in the artifact, and use `revisit` for unfinished wikis.
+Random limits above 25 (up to 6400) and All call the existing batch matrix.
+All ignores the default limit; large random and All reject single-job-only restrictions.
+All requires the default (or blank) limit. Both matrix modes require no Items, After, Allowlist,
+Legacy pages or Exhaustive flags. The manual batch workflow remains available.
 Incomplete sources retain positive observations for review, but are
 excluded from both the write-key list and the writer itself.
 
@@ -69,7 +74,7 @@ of page existence. The standalone [entity audit](link-audit.md) still uses
 its stricter target-entity checks. Before writing, Addbot still re-reads
 the two **Wikibase World** items, not the individual destination pages.
 
-Sources are processed sequentially: requests are spaced at least 0.5 seconds off Cloud and 1.25 seconds on Cloud. Cloud custom domains and unresolved historical Cloud hosting hints are paced conservatively; a single current non-Cloud host overrides historical hints (but not a wikibase.cloud hostname). A 429 triggers bounded retry waits (1, 2, 5, 15, 30, 60, 60, 60 seconds, respecting Retry-After; at most three one-minute waits). Subsequent requests use the slower pace. If another wait would exceed the deadline, retry budget or one-minute maximum, requests to that hosting service stop for the run, while independent hosts can continue. Missing siteinfo or partial responses
+Within each worker, sources are processed sequentially: requests are spaced at least 0.5 seconds off Cloud and 1.25 seconds on Cloud. Cloud custom domains and unresolved historical Cloud hosting hints are paced conservatively; a single current non-Cloud host overrides historical hints (but not a wikibase.cloud hostname). A 429 triggers bounded retry waits (1, 2, 5, 15, 30, 60, 60, 60 seconds, respecting Retry-After; at most three one-minute waits). Subsequent requests use the slower pace. If another wait would exceed the deadline, retry budget or one-minute maximum, requests to that hosting service stop for the run, while independent hosts can continue. Missing siteinfo or partial responses
 are held, never treated as negative evidence.
 
 Independent property-role discovery runs first, even when a manifest exists.

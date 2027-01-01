@@ -30,7 +30,7 @@ test('bounded cursor is stable; explicit IDs, switches and read-only rejection',
         if(s.id!=='Q1')throw Error('capture unavailable');
         return {source,targets:[target],complete:false,limitations:['sample'],checked:'fixture'};
     }};
-    const one=await runLinkDiscovery({...opts,limit:1},deps);
+    const one=await runLinkDiscovery({...opts,selection:'sequential',limit:1},deps);
     assert.deepEqual(one.selected,['Q1']);assert.equal(one.nextAfter,'Q1');assert.equal(one.remaining,2);
     assert.equal(one.summary.plannedPairs,1);assert.equal(one.summary.both,1);assert.equal(one.summary.proposedData,1);
     const two=await runLinkDiscovery({...opts,limit:1,after:one.nextAfter},deps);
@@ -405,4 +405,23 @@ test('formatter route sampling supports typed and string identifiers and does no
         P7:entity('P7',{P3:[formatter('https://b.example/entity/$1'),formatter('https://c.example/entity/$1')]},'wikibase-item'),
     },formatterRoles:[{property:'P3',evidence:'actual formatter declaration'}]};
     assert.deepEqual(formatterBackfillCandidates(s,[wd,other]),[{property:'P4',targets:['Q2']},{property:'P5',targets:['Q2']}]);
+});
+
+test('random selection chooses distinct eligible IDs and returns no sequential cursor',async()=>{
+    const registry=Array.from({length:10},(_,i)=>world('Q'+(i+1),'https://wiki'+i+'.example'));
+    registry[9].claims.P13=[claim(item('Q72'))];
+    const report=await runLinkDiscovery(parseOptions(['--sample-fixture','--fixture=memory']),{
+        registry:async()=>registry,claims:async()=>registry,
+        capture:async()=>{throw Error('held');},
+        chooseRandom:()=>0,
+    });
+    assert.equal(report.options.selection,'random');
+    assert.equal(report.selected.length,5);
+    assert.deepEqual(report.selected,['Q2','Q3','Q4','Q5','Q6']);
+    assert.equal(report.nextAfter,undefined);
+    assert.equal(report.remaining,undefined);
+    for(const args of [['--selection=all'],['--selection=random','--items=Q1'],['--selection=explicit'],['--selection=sequential','--items=Q1']])
+        assert.throws(()=>parseOptions(args));
+    assert.equal(parseOptions(['--items=Q2']).selection,'auto');
+    assert.equal(parseOptions(['--after=Q2']).selection,'auto');
 });

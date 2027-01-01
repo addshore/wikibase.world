@@ -291,7 +291,7 @@ test('large first source is deferred before claims, but remains a usable target 
         return new Response('',{status:404});
     };
     const ask=createRelationshipTransport(get,async delay=>{now+=delay;},now+fullRunBudgetMs);
-    const report=await runLinkDiscovery(parseOptions(['--limit=2','--write']),{
+    const report=await runLinkDiscovery(parseOptions(['--selection=sequential','--limit=2','--write']),{
         registry:async()=>world,claims:async ids=>world.filter(r=>ids.includes(r.id)),
         capture:async()=>{throw Error('No sampling');},
         fullCapture:(site,sites)=>captureFullRelationshipSource(site,sites,ask),
