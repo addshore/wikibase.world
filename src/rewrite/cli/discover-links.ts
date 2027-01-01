@@ -100,6 +100,7 @@ export interface LinkRunDependencies {
     claims:(ids:string[])=>Promise<RegistryEntity[]>;
     redirects?:(ids:string[],world:World[])=>Promise<ReadonlyMap<string,string>>;
     schema?:RelationshipSchema;
+    refreshAfterCapture?:boolean;
 }
 const key=(s:LinkSite)=>s.id+'|'+new URL(s.baseUrl).origin;
 export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDependencies){
@@ -218,16 +219,26 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
         if(!fullMode)throw error;
         planningLimitations.push('Registry relationship claim lookup failed; positive observations retained but current claim actions require review');
     }
-    const current=claims.filter(c=>byId.get(c.id)?.lastrevid===c.lastrevid);
-    const legacyIds=legacyRelationshipIds(current,world,deps.schema?.communityProperty);
+    let planningWorld=world;
+    if(deps.refreshAfterCapture){
+        try{planningWorld=await deps.registry();}
+        catch{planningLimitations.push('Registry refresh after scan failed; no writes');}
+    }
+    const refreshed=new Map(registrySites(planningWorld).online.map(s=>[s.id,s]));
+    const current=claims.filter(c=>{
+        const before=byId.get(c.id),after=refreshed.get(c.id);
+        return before&&after&&before.baseUrl===after.baseUrl&&before.cloudPacing===after.cloudPacing&&after.lastrevid===c.lastrevid;
+    });
+    if(deps.refreshAfterCapture&&current.length!==ids.length)planningLimitations.push('Registry endpoint changed or missing during acquisition; revisit');
+    const legacyIds=legacyRelationshipIds(current,planningWorld,deps.schema?.communityProperty);
     let redirects:ReadonlyMap<string,string>=new Map();
     try{
-        if(legacyIds.length&&deps.redirects)redirects=await deps.redirects(legacyIds.slice(0,100),world);
+        if(legacyIds.length&&deps.redirects)redirects=await deps.redirects(legacyIds.slice(0,100),planningWorld);
     }catch(error){
         if(!fullMode)throw error;
         planningLimitations.push('Legacy redirect lookup failed; unresolved existing targets require review');
     }
-    const proposals=planRelationships(candidates,current,{schema:deps.schema,registryIds:new Set(world.map(entity=>entity.id)),redirects});
+    const proposals=planRelationships(candidates,current,{schema:deps.schema,registryIds:new Set(planningWorld.map(entity=>entity.id)),redirects});
     const sourceEvidence=new Map(successes.map(c=>{
         const general=obj(obj(c.source.siteinfo?.query).general);
         const root=new URL(c.source.baseUrl).origin;
@@ -344,19 +355,52 @@ export async function readRelationshipClaims(ids:string[],get:typeof fetch,skipU
  */
 export function createGuardedLinkRegistry(
     load:()=>Promise<World[]>,
-    guard:{begin:()=>Promise<void>;refresh:(world:World[],confirmed:ReadonlyMap<string,number>)=>Promise<{world:World[]}>},
+    guard:{begin:()=>Promise<unknown>;refresh:(world:World[],confirmed:ReadonlyMap<string,number>)=>Promise<{world:World[]}>},refreshInitial=false,
 ){
     let snapshot:World[]|undefined;
     return async()=>{
         if(!snapshot){
             await guard.begin();
             snapshot=await load();
+            if(refreshInitial)snapshot=(await guard.refresh(snapshot,new Map())).world;
         }else{
             // Conservatively re-read recent changes, including our own writes.
             snapshot=(await guard.refresh(snapshot,new Map())).world;
         }
         return snapshot;
     };
+}
+
+export async function liveLinkDependencies(options:LinkRunOptions,
+    sharedSnapshot?:{started:number;world:World[]},runDeadline?:number){
+        // No credentials are accessed/used during a dry run. Write mode
+        // is opt-in; an optional allowlist can only narrow the eligible set.
+        const edit=options.write?createForwardLinkEdit(process.env.TARGET_WIKIBASE_USERNAME??'',process.env.TARGET_WIKIBASE_PASSWORD??''):undefined;
+        const get=createCloudRegistryFetch({origin:'https://wikibase.world',fetch:(url,init)=>fetch(url,{...init,redirect:'error'})})('initial');
+        const freshGet:typeof fetch=(url,init)=>{
+            const headers=new Headers(init?.headers);
+            headers.set('Cache-Control','no-cache');
+            return get(url,{...init,headers,cache:'no-store'});
+        };
+        const deadline=options.full?runDeadline??(Date.now()+fullRunBudgetMs):undefined;
+        const ask=createRelationshipTransport(undefined,undefined,deadline,sharedSnapshot?2:1);
+        // Only a deliberate single-QID retry can use the full run budget.
+        const sourceLimit=sharedSnapshot?batchSourceBudgetMs:options.items?.length===1?fullRunBudgetMs:batchSourceBudgetMs;
+        const schema=options.legacyPages===undefined?await verifyRelationshipSchema(freshGet):confirmedSchema;
+        const readLinkRegistry = () => readWorld(options.write ? freshGet : get,{includeRecordedLinks:true});
+        const guard=createRegistryGuard(freshGet);
+        const registry=sharedSnapshot?createGuardedLinkRegistry(async()=>sharedSnapshot.world,{
+            begin:async()=>{await guard.begin(sharedSnapshot.started);},
+            refresh:guard.refresh,
+        },true):options.write?createGuardedLinkRegistry(readLinkRegistry,guard):readLinkRegistry;
+        const claims=(ids:string[])=>readRelationshipClaims(ids,freshGet);
+        const redirects=(ids:string[],world:World[])=>readLegacyRedirects(ids,world,freshGet);
+        const dependencies:LinkRunDependencies={schema,registry,claims,redirects,refreshAfterCapture:!!sharedSnapshot,
+            legacyCapture:(source,pages)=>captureLegacyDepth(source,ask,pages),
+            fullCapture:(source,sites)=>captureFullRelationshipSource(source,sites,ask,options,sourceLimit,deadline),
+            capture:async()=>{throw Error('Live sampling disabled');}};
+        const writeDependencies:ForwardLinkDependencies|undefined=edit?{registry,claims:ids=>readRelationshipClaims(ids,freshGet,true),redirects,edit,pause:()=>new Promise(resolve=>setTimeout(resolve,1000))}:undefined;
+        return {dependencies,writeDependencies};
 }
 
 export async function runRelationshipCli(args:string[]){
@@ -371,29 +415,7 @@ export async function runRelationshipCli(args:string[]){
             fullCapture:async site=>{const c=fixture.captures[site.id];if(!c?.fullCoverage)throw Error('full capture unavailable');return c;},
             redirects:async(ids,world)=>parseLegacyRedirects(ids,fixture.redirectResponse,world)};
     }else{
-        // No credentials are accessed/used during a dry run. Write mode
-        // is opt-in; an optional allowlist can only narrow the eligible set.
-        const edit=options.write?createForwardLinkEdit(process.env.TARGET_WIKIBASE_USERNAME??'',process.env.TARGET_WIKIBASE_PASSWORD??''):undefined;
-        const get=createCloudRegistryFetch({origin:'https://wikibase.world',fetch:(url,init)=>fetch(url,{...init,redirect:'error'})})('initial');
-        const freshGet:typeof fetch=(url,init)=>{
-            const headers=new Headers(init?.headers);
-            headers.set('Cache-Control','no-cache');
-            return get(url,{...init,headers,cache:'no-store'});
-        };
-        const deadline=options.full?Date.now()+fullRunBudgetMs:undefined;
-        const ask=createRelationshipTransport(undefined,undefined,deadline);
-        // Only a deliberate single-QID retry can use the full run budget.
-        const sourceLimit=options.items?.length===1?fullRunBudgetMs:batchSourceBudgetMs;
-        const schema=options.legacyPages===undefined?await verifyRelationshipSchema(freshGet):confirmedSchema;
-        const readLinkRegistry = () => readWorld(options.write ? freshGet : get,{includeRecordedLinks:true});
-        const registry=options.write?createGuardedLinkRegistry(readLinkRegistry,createRegistryGuard(freshGet)):readLinkRegistry;
-        const claims=(ids:string[])=>readRelationshipClaims(ids,freshGet);
-        const redirects=(ids:string[],world:World[])=>readLegacyRedirects(ids,world,freshGet);
-        dependencies={schema,registry,claims,redirects,
-            legacyCapture:(source,pages)=>captureLegacyDepth(source,ask,pages),
-            fullCapture:(source,sites)=>captureFullRelationshipSource(source,sites,ask,options,sourceLimit,deadline),
-            capture:async()=>{throw Error('Live sampling disabled');}};
-        if(edit)writeDependencies={registry,claims:ids=>readRelationshipClaims(ids,freshGet,true),redirects,edit,pause:()=>new Promise(resolve=>setTimeout(resolve,1000))};
+        ({dependencies,writeDependencies}=await liveLinkDependencies(options));
     }
     const report=await runLinkDiscovery(options,dependencies);
     const writes=writeDependencies?await applyForwardLinkPlans(report,options.allowlist,writeDependencies):undefined;

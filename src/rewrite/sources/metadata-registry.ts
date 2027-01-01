@@ -114,14 +114,20 @@ function dateString(ms: number) { return new Date(ms).toISOString().replace('.00
  * A deleted/redirected item keeps its old identities as conservative blockers. */
 export function createRegistryGuard(get: typeof fetch) {
     let cursor: number | undefined;
+    let started: number | undefined;
     return {
-        async begin() {
+        async begin(snapshotStarted?: number) {
             const url = new URL(api);
             url.search = new URLSearchParams({ action: 'query', curtimestamp: '1', maxlag: '5', format: 'json', formatversion: '2' }).toString();
             const payload = await readResponse(url, get, 'World recent changes clock');
             if (payload?.error) throw new RegistryReadError('World recent changes clock: API error');
-            cursor = timestamp(payload?.curtimestamp) - overlapMs;
+            const serverNow=timestamp(payload?.curtimestamp);
+            if(snapshotStarted!==undefined&&(!Number.isSafeInteger(snapshotStarted)||snapshotStarted>serverNow||snapshotStarted<serverNow-14*86400000))
+                throw new RegistryReadError('World recent changes guard: invalid snapshot start');
+            cursor = (snapshotStarted??serverNow) - overlapMs;
+            started=snapshotStarted??serverNow;
         },
+        snapshotStarted(){if(started===undefined)throw new RegistryReadError('World guard not initialized');return started;},
         async refresh(world: World[], confirmed: ReadonlyMap<string, number>) {
             if (cursor === undefined) throw new RegistryReadError('World recent changes guard not initialized');
             const changed = new Set<string>();

@@ -393,3 +393,40 @@ budget. No incomplete or completed scan authorizes deleting existing links.
 Default offline fixture replay requires captured full-coverage
 metadata; an ordinary bounded fixture is held rather than mislabeled
 as exhaustive.
+
+## Manual batches across the registry
+
+Use **Wikibase link discovery batch** in Actions for large runs. This is a
+manual workflow only. Choose Random (default) with a limit of 250 distinct
+wikis, or All to select every currently eligible source, ignoring the limit.
+The selection is random without replacement within one run; no previous-run
+bookmarks, sampled claims or scheduled triggers. The existing link-discovery
+workflow still accepts specific IDs, a cursor, and the comparison options.
+
+Leave Write edits unticked to dry-run. Tick it only for verified forward
+additions. Every shard scans its assigned sources in full and writes its
+own completed source immediately; no separate approval/merge of proposals.
+At most two shards run concurrently. Normally each gets 15 sites, with a
+90-minute scan budget and 120-minute job timeout. The existing five-minute
+source limit remains; retry slow sites individually in the original workflow.
+Cloud requests are conservatively paced across the two runners; each
+worker independently handles rate limits and uses the 429 recovery policy.
+
+The planner reads one registry snapshot and stores only the identity fields
+needed for reconciliation, including historical host blockers and the
+initial server timestamp. Workers refresh recent changes since that time
+before scanning and before edits. Plans older than 14 days are rejected rather than relying on potentially expired recent changes. Positive evidence is replanned against
+fresh revisions; changed identity or stale endpoint claims are held. Each
+source belongs to exactly one shard; only source-local forward additions
+are allowed. The regular and batch link workflows cannot overlap. Other
+bot workflows retain their own locks; existing identity/revision verification
+may defer a source if other edits touch it.
+
+Use each worker's summary or the final batch summary for completed and
+revisit IDs and proposed/written additions. Missing or unfinished shards
+are reported as revisit, not considered complete. The evidence artifacts
+contain the per-source reports; the final summary downloads only the small
+shard summaries. Re-running failed jobs uses the original plan and fresh
+guards; duplicate additions are not written again. A full sweep may span
+many hours and is not a promise to finish sites that exceed budgets or
+throttle. No counts, deletion or inference from missing links are written.
