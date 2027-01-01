@@ -34,6 +34,7 @@ export function validateSnapshotUrl(url: URL): void {
 export function snapshotRedirectTarget(url: URL, response: Response, mode?: RequestRedirect): URL | null {
     if (![301, 302, 303, 307, 308].includes(response.status)) return null;
     if (mode === 'error') throw new Error('Unexpected API redirect');
+    if (mode === 'manual') return null;
     const location = response.headers.get('location');
     return location ? new URL(location, url) : null;
 }

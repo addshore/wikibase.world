@@ -243,8 +243,8 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
         const general=obj(obj(c.source.siteinfo?.query).general);
         const root=new URL(c.source.baseUrl).origin;
         const script=general.scriptpath;
-        // Only conventional API and article paths, never arbitrary page URLs.
-        const sourceApi=typeof script==='string'&&['/w',''].includes(script.replace(/\/$/,''))?
+        // Verified same-origin script path from siteinfo, never arbitrary URLs.
+        const sourceApi=typeof script==='string'&&/^(?:\/[A-Za-z0-9_-]+)*$/.test(script.replace(/\/$/,''))?
             root+script.replace(/\/$/,'')+'/api.php':undefined;
         return [c.source.id,{sourceApi,articlePath:safeArticlePath(general.articlepath),retrieved:c.checked}];
     }));

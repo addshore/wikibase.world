@@ -422,3 +422,17 @@ test('only verified Wikidata property IDs are accepted on the direct-property ro
         if(targetEntity==='P31')assert.deepEqual(refUrls(f.edits[0],0),['https://source.example/wiki/Special:PermanentLink/1234']);
     }
 });
+
+test('interwiki-only page reference resolves the source iwlinks instead of external LinkSearch',async()=>{
+    const f=fixture();
+    f.proposal.sourceApi='https://source.example/dt/api.php';
+    f.proposal.evidence[1].methods.push('interwiki');
+    const result=await applyForwardLinkPlans(f.report,['Q2:P79:Q3'],f.deps);
+    assert.equal(result.written,1);
+    const snaks=obj(obj(arr(obj(arr(f.edits[0].claims)[0]).references)[0]).snaks);
+    const reference=new URL(String(obj(obj(arr(snaks.P21)[0]).datavalue).value));
+    assert.equal(reference.pathname,'/dt/api.php');
+    assert.equal(reference.searchParams.get('prop'),'iwlinks');
+    assert.equal(reference.searchParams.get('iwprop'),'url');
+    assert.equal(reference.searchParams.get('pageids'),'100');
+});

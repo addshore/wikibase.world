@@ -120,7 +120,7 @@ export function selectLinkCandidates(audit: Audit, options: LinkSelectionOptions
             let group = groups.get(key);
             if (!group) { group = { type,source:row.sourceSite,target:row.target.site,support:[] }; groups.set(key,group); }
             group.support.push({ rowIndex,sourceTitle:row.source.title,sourceEntity:row.source.entity,sourcePageId:row.source.pageid,sourceNamespace:row.source.ns,sourceRevision:row.source.revision,url:row.url,
-                targetEntity:row.target.entity,targetRoute:row.target.kind,methods:[...new Set(evidence.map(e=>e.method))],
+                targetEntity:row.target.entity,targetRoute:row.target.kind,methods:[...new Set(evidence.flatMap(e=>e.capture==='interwiki'?[e.method,'interwiki']: [e.method]))],
                 // Cite the property carrying the template, not the formatter role itself.
                 definitionProperty:evidence.find(e=>e.method==='formatter-derived'||e.method==='target-declaration-derived')?.property,
                 statements:evidence.filter(e=>e.statement).map(e=>({statement:e.statement,property:e.property,path:e.path})) });
