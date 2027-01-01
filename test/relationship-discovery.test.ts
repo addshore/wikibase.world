@@ -119,7 +119,7 @@ test('collector reads only registered guarded APIs; checks actual source and tar
 
 test('transport stops following site requests after HTTP 429',async()=>{
     let called=0;
-    const get=createRelationshipTransport(async()=>{called++;return new Response('',{status:429});},async()=>{});
+    const get=createRelationshipTransport(async()=>{called++;return new Response('',{status:429,headers:{'Retry-After':'120'}});},async()=>{});
     const s=registrySites([a]).online[0];
     await assert.rejects(()=>get(s,new URL(s.baseUrl+'/w/api.php'),{action:'query'}),/429/);
     await assert.rejects(()=>get(s,new URL(s.baseUrl+'/w/api.php'),{action:'query'}),/paused/);

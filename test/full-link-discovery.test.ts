@@ -10,11 +10,11 @@ import { parseOptions, runLinkDiscovery, runRelationshipCli } from '../src/rewri
 import type { World } from '../src/rewrite/sources/metadata-registry.js';
 import type { RegistrySite } from '../src/rewrite/relationship-plan.js';
 
-const src:RegistrySite={id:'Q100',baseUrl:'https://source.example',lastrevid:1};
+const src:RegistrySite={id:'Q100',baseUrl:'https://source.example',lastrevid:1,cloudPacing:true};
 const targets=Array.from({length:13},(_,i)=>({id:'Q'+(101+i),baseUrl:'https://target'+i+'.example',lastrevid:i+2}));
 const registry=[src,...targets];
 const claim=(v:string|{id:string})=>({rank:'normal',mainsnak:{snaktype:'value',datatype:typeof v==='string'?'url':'wikibase-item',datavalue:{value:v}}});
-const world=registry.map(r=>({id:r.id,lastrevid:r.lastrevid,claims:{P1:[claim(r.baseUrl)],P3:[claim({id:'Q10'})],P13:[claim({id:'Q54'})]}})) satisfies World[];
+const world=registry.map(r=>({id:r.id,lastrevid:r.lastrevid,claims:{P1:[claim(r.baseUrl)],P3:[claim({id:'Q10'})],...(r.id===src.id&&{P2:[claim({id:'Q8'})]}),P13:[claim({id:'Q54'})]}})) satisfies World[];
 function siteinfo(base:string){
     return {query:{general:{server:base,scriptpath:'/w',articlepath:'/wiki/$1','wikibase-conceptbaseuri':base.replace('https:','http:')+'/entity/'},namespaces:{
         '0':{id:0,name:'',defaultcontentmodel:'wikitext'},'120':{id:120,name:'Item',defaultcontentmodel:'wikibase-item'},
@@ -47,7 +47,7 @@ function scripted(stop?:'429'|'bad-token'|'target-failure'){
             if(ns===122)return Response.json({query:{allpages:[{ns,title:'Property:P1'}]}});
             if(ns===146)return Response.json({query:{allpages:[{ns,title:'Lexeme:L1'}]}});
             assert.equal(ns,120);itemPages++;
-            if(itemPages===2&&stop==='429')return new Response('',{status:429});
+            if(itemPages===2&&stop==='429')return new Response('',{status:429,headers:{'Retry-After':'120'}});
             if(itemPages>1)assert.equal(q.get('apcontinue'),'item-'+(itemPages-1));
             return Response.json({query:{allpages:[{ns,title:'Item:Q'+itemPages}]},
                 ...(itemPages<6&&{continue:{apcontinue:stop==='bad-token'&&itemPages===2?'item-1':'item-'+itemPages,continue:'-||'}})});
@@ -125,7 +125,7 @@ test('late 429, repeating cursor and failed destination profile retain partial o
             assert.equal(coverage.entities['wikibase-item'].rows,0);
             assert.equal(coverage.rendered.https.status,'incomplete');
             assert.ok(!m.calls.some(u=>u.searchParams.get('action')==='wbgetentities'));
-            await assert.rejects(captureFullRelationshipSource(targets[0],registry,m.ask),/throttled/);
+            await assert.rejects(captureFullRelationshipSource({...targets[0],cloudPacing:true},registry,m.ask),/throttled/);
             assert.ok(!m.calls.some(u=>u.searchParams.get('list')==='exturlusage'));
         }else if(stop==='bad-token'){
             assert.equal(coverage.entities['wikibase-item'].status,'incomplete');
@@ -337,11 +337,11 @@ test('source timeouts stop URL pagination, not the next source; global deadline 
     assert.equal(first.fullCoverage?.stopped,'source-deadline');
     assert.equal(first.complete,false);
     assert.equal(calls.length,batchSourceBudgetMs/1250);
-    const second=await captureFullRelationshipSource(targets[0],registry,ask,onlyPages);
+    const second=await captureFullRelationshipSource({...targets[0],cloudPacing:true},registry,ask,onlyPages);
     assert.ok(second.complete);
     assert.ok(calls.every((time,i)=>!i||time-calls[i-1]>=1250));
     now=runEnd-1000;
-    const final=await captureFullRelationshipSource(targets[1],registry,ask,onlyPages,fullRunBudgetMs,runEnd);
+    const final=await captureFullRelationshipSource({...targets[1],cloudPacing:true},registry,ask,onlyPages,fullRunBudgetMs,runEnd);
     assert.equal(final.fullCoverage?.stopped,'deadline');
     assert.equal(final.fullCoverage?.budget?.limitMs,1000);
     assert.equal(final.complete,false);
@@ -355,7 +355,7 @@ test('a 429 during claim fetching retains earlier evidence and prevents further 
             const ns=Number(q.get('apnamespace'));
             return Response.json({query:{allpages:ns===120?Array.from({length:51},(_,i)=>({ns,title:'Item:Q'+(i+1)})):[]}});
         }
-        if(q.get('ids')==='Q51')return new Response('',{status:429});
+        if(q.get('ids')==='Q51')return new Response('',{status:429,headers:{'Retry-After':'120'}});
         return Response.json({entities:Object.fromEntries(q.get('ids')!.split('|').map(id=>[id,item(id)]))});
     };
     const ask=createRelationshipTransport(get,async()=>{});
@@ -364,7 +364,7 @@ test('a 429 during claim fetching retains earlier evidence and prevents further 
     assert.equal(result.fullCoverage?.stopped,'http-429');
     assert.equal(result.fullCoverage?.entities['wikibase-item'].rows,50);
     assert.ok(result.source.entities?.Q1);
-    await assert.rejects(captureFullRelationshipSource(targets[0],registry,ask),/throttled/);
+    await assert.rejects(captureFullRelationshipSource({...targets[0],cloudPacing:true},registry,ask),/throttled/);
 });
 
 test('CLI fails if all selected sources were incomplete or held, not at the end of the cursor',async t=>{
@@ -449,4 +449,69 @@ test('missing backlink pages, repeated tokens and inconsistent identities cannot
         const report=await runLinkDiscovery(opts,{registry:async()=>world,claims:async()=>world,capture:async()=>c,fullCapture:async()=>c});
         assert.deepEqual(report.eligibleAllowlistKeys,[]);
     }
+});
+
+test('non-Cloud pacing is 500ms, conservative Cloud pacing 1250ms including transitions, and Retry-After respected',async t=>{
+    let now=1000000;
+    t.mock.method(Date,'now',()=>now);
+    const calls:number[]=[];
+    let rateLimit=false;
+    const mock:typeof fetch=async()=>{
+        calls.push(now);
+        if(rateLimit){rateLimit=false;return new Response('',{status:429,headers:{'Retry-After':'3'}});}
+        return Response.json({query:{}});
+    };
+    const ask=createRelationshipTransport(mock,async ms=>{now+=ms;});
+    const call=(site:RegistrySite)=>ask(site,new URL(site.baseUrl+'/w/api.php'),{action:'query'});
+    const off=targets[0],cloud={...targets[1],baseUrl:'https://example.wikibase.cloud'};
+    await call(off);await call(off);
+    assert.deepEqual(calls.map(n=>n-calls[0]),[0,500]);
+    await call(cloud);await call(src);await call(off);
+    assert.deepEqual(calls.map(n=>n-calls[0]),[0,500,1750,3000,4250]);
+    rateLimit=true;
+    await call(off);await call(off);
+    assert.deepEqual(calls.map(n=>n-calls[0]),[0,500,1750,3000,4250,4750,7750,9000]);
+    assert.equal(ask.minimumInterval(off),1250);
+});
+
+test('repeated 429s exhaust bounded waits; deadline forbids an early retry',async t=>{
+    let now=1000000;
+    t.mock.method(Date,'now',()=>now);
+    let called=0;
+    const get:typeof fetch=async input=>{called++;
+        if(String(input).startsWith(targets[1].baseUrl))return Response.json({query:{}});
+        return new Response('',{status:429});
+    };
+    const ask=createRelationshipTransport(get,async ms=>{now+=ms;});
+    const off=targets[0],endpoint=new URL(off.baseUrl+'/w/api.php');
+    await assert.rejects(ask(off,endpoint,{action:'query'}),/429/);
+    assert.equal(called,9);
+    await assert.rejects(ask(off,endpoint,{action:'query'}),/throttled/);
+    const limited=createRelationshipTransport(get,async ms=>{now+=ms;},now+800);
+    await assert.rejects(limited(off,endpoint,{action:'query'}),/429/);
+    assert.equal(called,10);
+    const independent=targets[1];
+    await ask(independent,new URL(independent.baseUrl+'/w/api.php'),{action:'query'});
+    assert.equal(called,11);
+});
+
+test('historical Cloud IDs and host claims conservatively slow custom domains without affecting identity',async()=>{
+    const {registrySites}=await import('../src/rewrite/relationship-plan.js');
+    const {linkRequestInterval}=await import('../src/rewrite/relationship-capture.js');
+    const sites=registrySites(world).online;
+    assert.equal(linkRequestInterval(sites.find(s=>s.id===src.id)!),1250);
+    assert.equal(linkRequestInterval(sites.find(s=>s.id===targets[0].id)!),500);
+    const old=world[1];
+    const c={rank:'deprecated',mainsnak:{snaktype:'value',datatype:'string',datavalue:{value:'123'}}};
+    const hosted=registrySites([{...old,claims:{...old.claims,P54:[c]}}]).online[0];
+    assert.equal(linkRequestInterval(hosted),1250);
+    assert.equal(hosted.baseUrl,targets[0].baseUrl);
+    const formerlyCloud=registrySites([{...old,claims:{...old.claims,P54:[c],P2:[
+        {...claim({id:'Q118'}),rank:'preferred'},{...claim({id:'Q8'}),rank:'deprecated'},
+    ]}}]).online[0];
+    assert.equal(linkRequestInterval(formerlyCloud),500);
+    const ambiguous=registrySites([{...old,claims:{...old.claims,P54:[c],P2:[
+        claim({id:'Q118'}),claim({id:'Q8'}),
+    ]}}]).online[0];
+    assert.equal(linkRequestInterval(ambiguous),1250);
 });

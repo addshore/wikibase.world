@@ -20,7 +20,7 @@ function currentClaims(claims: unknown): unknown[] {
 function currentValues(claims: unknown): unknown[] {
     return currentClaims(claims).map(c => obj(obj(c).mainsnak).snaktype === 'value' ? value(c) : undefined);
 }
-export interface RegistrySite { id: string; baseUrl: string; lastrevid: number }
+export interface RegistrySite { id: string; baseUrl: string; lastrevid: number; cloudPacing?: boolean }
 /** Include only unambiguous online Wikibases with public HTTPS root URLs.
  * All duplicate recorded roots are held, even if one is online and another
  * is historical. Nonroot installations need explicit manual verification. */
@@ -61,7 +61,14 @@ export function registrySites(world: World[]): { online: RegistrySite[]; held: {
             held.push({id:entity.id,reason:'ambiguous registry hostname'});
             continue;
         }
-        online.push({id:entity.id,baseUrl:u.origin,lastrevid:entity.lastrevid});
+        // Current host identifies Cloud custom domains. Historical IDs and
+        // ambiguous hosting claims are conservative pacing hints only.
+        const hosts=currentValues(entity.claims.P2);
+        const historicalCloud=arr(entity.claims.P2).some(c=>obj(value(c)).id==='Q8')||
+            arr(entity.claims.P54).some(c=>obj(obj(c).mainsnak).snaktype==='value');
+        const knownNonCloud=hosts.length===1&&itemId(obj(hosts[0]).id)&&obj(hosts[0]).id!=='Q8';
+        const cloudPacing=hosts.some(h=>obj(h).id==='Q8')||(!knownNonCloud&&historicalCloud);
+        online.push({id:entity.id,baseUrl:u.origin,lastrevid:entity.lastrevid,...(cloudPacing&&{cloudPacing})});
     }
     online.sort((a,b)=>Number(a.id.slice(1))-Number(b.id.slice(1)));
     return { online, held };

@@ -2,12 +2,16 @@ import { publicSnapshotFetch, validateSnapshotUrl } from '../snapshot-network.js
 import { linkPropertyIds, auditWikiLinks, formatterBackfillCandidates, formatterDefinitionHosts, type LinkSite, type PageSource, type RenderedLink } from './link-audit.js';
 import { arr, obj, type RegistrySite } from './relationship-plan.js';
 import { discover } from './link-property-discovery.mjs';
+import { Metadata429Backoff } from './metadata-429-backoff.js';
 import { manifestQuality } from './link-manifest-quality.mjs';
 
 const agent = 'WikibaseWorld-Addbot-LinkDiscovery/1.0 (https://github.com/addshore/wikibase.world)';
 const idPattern = /^[PQL][1-9]\d*$/;
 const batchSize = 50;
-const requestIntervalMs = 1250;
+export function linkRequestInterval(site:RegistrySite){
+    const host=new URL(site.baseUrl).hostname;
+    return site.cloudPacing||host==='wikibase.cloud'||host.endsWith('.wikibase.cloud')?1250:500;
+}
 const pageBudget = 5;
 const targetSiteBudget = 12;
 const targetEntityBudget = 50;
@@ -40,8 +44,11 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
     // in particular we never share mutable source entities between scans.
     const siteinfo=new Map<string,Obj>();
     let lastRequest = -Infinity;
-    let throttled = false;
-    return async (site:RegistrySite,endpoint:URL,params?:Params,sourceDeadlineMs?:number):Promise<Obj>=>{
+    let lastInterval=0;
+    const throttled = new Set<string>();
+    let recovered429=false;
+    const interval=(site:RegistrySite)=>Math.max(linkRequestInterval(site),recovered429?1250:0);
+    const request = async (site:RegistrySite,endpoint:URL,params?:Params,sourceDeadlineMs?:number):Promise<Obj>=>{
         const root=new URL(site.baseUrl);
         const url=new URL(endpoint);
         validateSnapshotUrl(url);
@@ -49,7 +56,8 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
             !['/w/api.php','/api.php','/w/rest.php/wikibase-manifest/v0/manifest','/rest.php/wikibase-manifest/v0/manifest'].includes(url.pathname)){
             throw new CaptureError('unsafe or unregistered API endpoint');
         }
-        if(throttled)throw new CaptureError('throttled: further external site requests paused');
+        const service=linkRequestInterval(site)===1250?'wikibase.cloud':root.hostname;
+        if(throttled.has(service))throw new CaptureError('throttled: further requests to this hosting service paused');
         // Share pacing, siteinfo and 429 state across sources. Only this
         // deadline changes, including while verifying a source's targets.
         const end=Math.min(deadlineMs??Infinity,sourceDeadlineMs??Infinity);
@@ -58,23 +66,41 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
         if(params)url.search=new URLSearchParams({...params,format:'json',formatversion:'2'}).toString();
         const cacheKey=params?.action==='query'&&params.meta==='siteinfo'?site.id+'|'+url.href:undefined;
         if(cacheKey&&siteinfo.has(cacheKey))return siteinfo.get(cacheKey)!;
-        const delay=Math.max(0,requestIntervalMs-(Date.now()-lastRequest));
-        if(Date.now()+delay>=end)throw expired();
-        if(delay)await sleep(delay);
-        const start=Date.now();
-        if(start>=end)throw expired();
-        lastRequest=start;
-        const timeout=Math.min(25_000,end-lastRequest);
+        const backoff=new Metadata429Backoff();
         let response:Response;
-        try{
-            response=await get(url,{headers:{'User-Agent':agent},redirect:'error',signal:AbortSignal.timeout(timeout)});
-        }catch(error){
-            if(Date.now()>=end)throw expired();
-            throw error;
-        }
-        if(response.status===429){
-            throttled=true;
-            throw new CaptureError('HTTP 429: stopping external requests for this run');
+        for(;;){
+            // Pace globally, including transitions between custom domains
+            // and the shared Cloud infrastructure.
+            const delay=Math.max(0,Math.max(lastInterval,interval(site))-(Date.now()-lastRequest));
+            if(Date.now()+delay>=end)throw expired();
+            if(delay)await sleep(delay);
+            const start=Date.now();
+            if(start>=end)throw expired();
+            lastRequest=start;
+            lastInterval=interval(site);
+            const timeout=Math.min(25_000,end-lastRequest);
+            try{
+                response=await get(url,{headers:{'User-Agent':agent},redirect:'error',signal:AbortSignal.timeout(timeout)});
+            }catch(error){
+                if(Date.now()>=end)throw expired();
+                throw error;
+            }
+            if(response.status!==429)break;
+            recovered429=true;
+            const header=response.headers.get('Retry-After');
+            const retryAfter=header===null?0:/^\d+$/.test(header.trim())?Number(header.trim())*1000:Date.parse(header)-Date.now();
+            const chosen=backoff.next(Math.max(0,retryAfter));
+            const wait=chosen===undefined?undefined:Math.max(chosen,interval(site)-(Date.now()-lastRequest));
+            // Never retry early, even at a deadline. If recovery fails,
+            // hold the remaining scans rather than hammer shared hosts.
+            if(wait===undefined||Date.now()+wait>=end){
+                throttled.add(service);
+                console.warn('HTTP 429 on '+(/^[Q][1-9]\d*$/.test(site.id)?site.id:'registered site')+': retry budget or deadline exhausted; pausing hosting service');
+                throw new CaptureError('HTTP 429: pausing this hosting service for this run');
+            }
+            console.warn('HTTP 429 on '+(/^Q[1-9]\d*$/.test(site.id)?site.id:'registered site')+': retry in '+Math.ceil(wait/1000)+' seconds');
+            try{await response.body?.cancel();}catch{/* discarded response */}
+            await sleep(wait);
         }
         if(Date.now()>=end)throw expired();
         if(response.status!==200)throw new CaptureError('API HTTP '+response.status);
@@ -85,9 +111,11 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
         if(cacheKey)siteinfo.set(cacheKey,payload);
         return payload;
     };
+    return Object.assign(request,{minimumInterval:interval});
 }
 
-type Requester = ReturnType<typeof createRelationshipTransport>;
+type Requester = (site:RegistrySite,endpoint:URL,params?:Params,sourceDeadlineMs?:number)=>Promise<Obj>;
+type PacedRequester=Requester & {minimumInterval?:(site:RegistrySite)=>number};
 function safeReason(error:unknown) {
     return error instanceof CaptureError?error.message:'API request or response validation failed';
 }
@@ -663,7 +691,7 @@ async function indexCandidates(source:RegistrySite,p:Profile,ask:Requester,wante
  * if a later page or target API fails.
  */
 export async function captureFullRelationshipSource(
-    source:RegistrySite,registry:RegistrySite[],request:Requester,
+    source:RegistrySite,registry:RegistrySite[],request:PacedRequester,
     modes:{dataLinks:boolean;communityLinks:boolean;exhaustive?:boolean}={dataLinks:true,communityLinks:true},
     limitMs=batchSourceBudgetMs,runDeadline=Infinity,
 ):Promise<CaptureResult>{
@@ -695,7 +723,7 @@ export async function captureFullRelationshipSource(
     let queuedFetches=0;
     function checkTime(fetches:number){
         // Even if the first fetch starts immediately, batches must be paced.
-        const minFetchMs=Math.max(0,fetches-1)*requestIntervalMs;
+        const minFetchMs=Math.max(0,fetches-1)*(request.minimumInterval?.(source)??linkRequestInterval(source));
         if(minFetchMs>0&&Date.now()+minFetchMs>=end){
             budget.minFetchMs=minFetchMs;
             coverage.stopped='size';

@@ -67,8 +67,7 @@ of page existence. The standalone [entity audit](link-audit.md) still uses
 its stricter target-entity checks. Before writing, Addbot still re-reads
 the two **Wikibase World** items, not the individual destination pages.
 
-Sources are processed sequentially with pacing; a 429 pauses further
-external requests for the run. Missing siteinfo or partial responses
+Sources are processed sequentially: requests are spaced at least 0.5 seconds off Cloud and 1.25 seconds on Cloud. Cloud custom domains and unresolved historical Cloud hosting hints are paced conservatively; a single current non-Cloud host overrides historical hints (but not a wikibase.cloud hostname). A 429 triggers bounded retry waits (1, 2, 5, 15, 30, 60, 60, 60 seconds, respecting Retry-After; at most three one-minute waits). Subsequent requests use the slower pace. If another wait would exceed the deadline, retry budget or one-minute maximum, requests to that hosting service stop for the run, while independent hosts can continue. Missing siteinfo or partial responses
 are held, never treated as negative evidence.
 
 Independent property-role discovery runs first, even when a manifest exists.
@@ -305,7 +304,7 @@ and namespaces) and, separately, up to the requested number of 500-row
 HTTPS pages in old hardcoded namespaces 120 and 122. Continuation uses
 both API tokens and rejects repeating/malformed tokens. The existing
 same-origin, public-address-pinned transport paces requests, retains its
-25-second request timeout, and stops further external requests on 429.
+25-second request timeout, and uses the same bounded 429 recovery.
 A 30-minute scan admission budget limits this opt-in diagnostic. The
 report distinguishes complete, capped, failed, throttled and not-attempted
 queries and keeps already observed positive hostname counts on a
@@ -375,7 +374,7 @@ fails after producing its report. Completing a scan with zero links is fine.
 
 During ID listing, add up the 50-ID batches needed per namespace. Even
 with zero network latency and the first request free, N fetches require
-at least (N − 1) × 1.25 seconds. If this no longer fits, stop listing
+at least (N − 1) × the current request interval. If this no longer fits, stop listing
 and report `size` without fetching those claims. This is a time lower
 bound, **not** a link count. Neither site-wide page totals nor maximum
 item IDs reliably count entities. Small sources can still hit the
@@ -384,7 +383,7 @@ Both cases are incomplete, not evidence that a link is missing.
 
 A run-wide 40-minute external-request admission deadline (25-second
 per-request maximum, shortened at deadline) leaves time within the one-hour
-workflow to produce the report. HTTP 429 stops further external requests.
+workflow to produce the report. Unrecoverable HTTP 429 pauses the affected hosting service for the run (all Cloud sites together, other installations by hostname).
 Malformed/repeated cursors, missing source entities, destination profile
 failures and unfinished phases are marked incomplete, with valid earlier
 observations retained. A source that cannot be profiled is held. Very

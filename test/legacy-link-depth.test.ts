@@ -25,18 +25,18 @@ function mock(mode:'complete'|'late429'|'early429'|'invalid'|'capped'|'site429'=
         assert.equal(url.pathname,'/w/api.php');
         assert.equal(init?.redirect,'error');assert.ok(init?.signal);
         const q=url.searchParams;
-        if(q.get('meta')==='siteinfo')return mode==='site429'?new Response('',{status:429}):Response.json(siteinfo);
+        if(q.get('meta')==='siteinfo')return mode==='site429'?new Response('',{status:429,headers:{'Retry-After':'120'}}):Response.json(siteinfo);
         assert.equal(q.get('list'),'exturlusage');assert.equal(q.get('eulimit'),'500');
         if(!q.has('eunamespace')){
             assert.ok(!q.has('euprotocol'));assert.ok(!q.has('euprop'));
-            if(mode==='early429')return new Response('',{status:429});
+            if(mode==='early429')return new Response('',{status:429,headers:{'Retry-After':'120'}});
             return Response.json(payload(['https://b.example/page?secret=HIDDEN','https://other.example/PRIVATE'],'standalone-private-token'));
         }
         assert.equal(q.get('eunamespace'),'120|122');assert.equal(q.get('euprotocol'),'https');assert.equal(q.get('euprop'),'url');
         eventPages++;
         if(eventPages===1)return Response.json(payload(['https://b.example/entity/Q1'],'secret-cursor'));
         assert.equal(q.get('eucontinue'),'secret-cursor');assert.equal(q.get('continue'),'-||');
-        if(mode==='late429')return new Response('',{status:429});
+        if(mode==='late429')return new Response('',{status:429,headers:{'Retry-After':'120'}});
         if(mode==='invalid')return Response.json(payload(['https://c.example/entity/Q2'],'secret-cursor'));
         return Response.json(payload(['//c.example/entity/Q2']));
     };
