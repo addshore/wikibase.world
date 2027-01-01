@@ -29,7 +29,7 @@ export async function planBatchCli(args:string[]){
         'matrix='+JSON.stringify(matrix)+'\ncount='+plan.selected.length+'\n');
     console.log(JSON.stringify({eligible:plan.eligible,selected:plan.selected.length,shards:plan.shards.length,held:plan.held}));
     if(process.env.GITHUB_STEP_SUMMARY)await appendFile(process.env.GITHUB_STEP_SUMMARY,
-        'Selected '+plan.selected.length+' of '+plan.eligible+' eligible wikis across '+plan.shards.length+' shards. '+plan.held.length+' ambiguous registry entries held; '+(world.length-plan.eligible-plan.held.length)+' other/ineligible items.\n');
+        'Selection mode: '+plan.selection+'\n\nSelected '+plan.selected.length+' of '+plan.eligible+' eligible wikis across '+plan.shards.length+' shards. '+plan.held.length+' ambiguous registry entries held; '+(world.length-plan.eligible-plan.held.length)+' other/ineligible items.\n\nSelected IDs: '+(plan.selected.join(', ')||'none')+'\n');
     return plan;
 }
 

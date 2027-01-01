@@ -1,3 +1,4 @@
+import { randomSourceIds } from '../link-batch.js';
 import { compareRecordedLinks } from '../recorded-links.js';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -11,7 +12,9 @@ import { reviewLegacyLinks, summarizeLegacyDepth } from '../legacy-link-review.j
 import {legacyRelationshipIds,parseLegacyRedirects,readLegacyRedirects} from '../relationship-redirects.js';
 import {safeArticlePath,applyForwardLinkPlans,createForwardLinkEdit,parseForwardAllowlist,type ForwardLinkDependencies} from '../relationship-writer.js';
 
+type SourceSelection = 'auto'|'random'|'sequential'|'explicit';
 export interface LinkRunOptions {
+    selection?:SourceSelection;
     limit:number;
     after?:string;
     items?:string[];
@@ -27,6 +30,17 @@ export interface LinkRunOptions {
 // Only report fixed input diagnostics; never print raw arguments or API errors.
 class LinkOptionError extends Error {}
 
+function sourceSelection(options:Pick<LinkRunOptions,'selection'|'after'|'items'>){
+    const mode=options.selection??'auto';
+    if(!['auto','random','sequential','explicit'].includes(mode))
+        throw new LinkOptionError('Choose auto, random, sequential or explicit; All uses the batch workflow');
+    const selection=mode==='auto'?(options.items?'explicit':options.after?'sequential':'random'):mode;
+    if(selection==='explicit'?!options.items||!!options.after:
+        selection==='sequential'?!!options.items:!!options.items||!!options.after)
+        throw new LinkOptionError('Source selection conflicts with Items or After');
+    return selection;
+}
+
 export function parseOptions(args:string[]):LinkRunOptions{
     const values=new Map<string,string>();
     for(const arg of args){
@@ -36,7 +50,7 @@ export function parseOptions(args:string[]):LinkRunOptions{
             values.set(key,'true');
             continue;
         }
-        const m=arg.match(/^--(limit|after|items|data-links|community-links|fixture|allowlist|legacy-pages)=(.*)$/);
+        const m=arg.match(/^--(selection|limit|after|items|data-links|community-links|fixture|allowlist|legacy-pages)=(.*)$/);
         if(!m||values.has(m[1])||(!m[2]&&m[1]!=='allowlist'))throw new LinkOptionError('Invalid or repeated link discovery option');
         values.set(m[1],m[2]);
     }
@@ -47,6 +61,8 @@ export function parseOptions(args:string[]):LinkRunOptions{
     if(after&&!itemId(after))throw new LinkOptionError('Invalid after cursor');
     const items=values.get('items')?.split(',');
     if(items&&(after||items.length>limit||new Set(items).size!==items.length||items.some(id=>!itemId(id))))throw new LinkOptionError('Explicit sites must be unique QIDs within limit; cannot combine with after');
+    const selection=(values.get('selection')??'auto') as SourceSelection;
+    sourceSelection({selection,items,after});
     function flag(key:string){
         const v=values.get(key)??'true';
         if(!['true','false'].includes(v))throw new LinkOptionError(key+' must be true or false');
@@ -81,7 +97,7 @@ export function parseOptions(args:string[]):LinkRunOptions{
     const full=!sample&&legacyPages===undefined;
     const exhaustive=values.has('exhaustive');
     if(exhaustive&&!full)throw new LinkOptionError('Exhaustive mode requires modern discovery');
-    return {exhaustive,limit,after,items,dataLinks,communityLinks,fixture:values.get('fixture'),write,allowlist,legacyPages,full};
+    return {selection,exhaustive,limit,after,items,dataLinks,communityLinks,fixture:values.get('fixture'),write,allowlist,legacyPages,full};
 }
 
 interface Fixture {
@@ -101,6 +117,7 @@ export interface LinkRunDependencies {
     redirects?:(ids:string[],world:World[])=>Promise<ReadonlyMap<string,string>>;
     schema?:RelationshipSchema;
     refreshAfterCapture?:boolean;
+    chooseRandom?:(max:number)=>number;
 }
 const key=(s:LinkSite)=>s.id+'|'+new URL(s.baseUrl).origin;
 export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDependencies){
@@ -118,7 +135,10 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
     const sources=new Map(online.map(site=>[site.id,site]));
     const destinations=fullMode?targets:online;
     const byId=new Map(destinations.map(site=>[site.id,site]));
-    const selected=options.items??online.filter(s=>!options.after||Number(s.id.slice(1))>Number(options.after.slice(1))).slice(0,options.limit).map(s=>s.id);
+    const selectionMode=sourceSelection(options);
+    const selected=selectionMode==='explicit'?options.items!:selectionMode==='random'?
+        randomSourceIds(online.map(s=>s.id),options.limit,deps.chooseRandom):
+        online.filter(s=>!options.after||Number(s.id.slice(1))>Number(options.after.slice(1))).slice(0,options.limit).map(s=>s.id);
     const captureRows:{id:string;status:string;limitations:string[];checked?:string;observations?:unknown;selection?:unknown;manifestReview?:CaptureResult['manifestReview'];formatterBackfill?:CaptureResult['formatterBackfill'];legacyDepth?:ReturnType<typeof summarizeLegacyDepth>;fullCoverage?:CaptureResult['fullCoverage']}[]=[];
     const successes:CaptureResult[]=[];
     for(const id of selected){
@@ -254,8 +274,8 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
             root+script.replace(/\/$/,'')+'/api.php':undefined;
         return [c.source.id,{sourceApi,articlePath:safeArticlePath(general.articlepath),retrieved:c.checked}];
     }));
-    const nextAfter=options.items?undefined:selected.at(-1)??options.after;
-    const remaining=options.items?undefined:online.filter(site=>!nextAfter||Number(site.id.slice(1))>Number(nextAfter.slice(1))).length;
+    const nextAfter=selectionMode!=='sequential'?undefined:selected.at(-1)??options.after;
+    const remaining=selectionMode!=='sequential'?undefined:online.filter(site=>!nextAfter||Number(site.id.slice(1))>Number(nextAfter.slice(1))).length;
     // Incomplete scans are informative, never a basis for editing. The
     // writer checks this exact list again, even for a manually typed key.
     const finished=new Set(captureRows.filter(row=>row.status==='observed').map(row=>row.id));
@@ -274,7 +294,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
             captureRows.filter(row => row.status==='held').map(row => row.id), proposals),
         schema:deps.schema??{dataProperty:'P55'},
         scope:legacyMode?'legacy hostname-only observations; no modern relationship plan or writes':fullMode?'site links via registered roots and recognised routes, not destination existence; fully paginated in the selected entity/HTTP(S) scope; incomplete sources are report-only; never infer removals':'positive sampled evidence only; no deletion, negative inference or live write',
-        options:{exhaustive:options.exhaustive,limit:options.limit,after:options.after,items:options.items,dataLinks:options.dataLinks,communityLinks:options.communityLinks,allowlist:options.allowlist,legacyPages:options.legacyPages,full:options.full===true},
+        options:{selection:selectionMode,exhaustive:options.exhaustive,limit:options.limit,after:options.after,items:options.items,dataLinks:options.dataLinks,communityLinks:options.communityLinks,allowlist:options.allowlist,legacyPages:options.legacyPages,full:options.full===true},
         registry:{eligible:online.length,held},
         selected,nextAfter,remaining,
         revisit: captureRows.filter(row=>row.status!=='observed').map(row=>row.id),

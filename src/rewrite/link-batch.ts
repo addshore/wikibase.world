@@ -62,6 +62,18 @@ export function sanitizeRegistry(world:World[]):World[]{
         return {id:e.id,lastrevid:e.lastrevid,claims};
     });
 }
+/** Select distinct sites without replacement; never sample inside a site. */
+export function randomSourceIds(eligible:string[],size:number,choose:(max:number)=>number=randomInt){
+    const ids=[...eligible];
+    if(!Number.isSafeInteger(size)||size<1)throw Error('Invalid selection limit');
+    for(let i=ids.length-1;i>0;i--){
+        const j=choose(i+1);
+        if(!Number.isSafeInteger(j)||j<0||j>i)throw Error('Invalid random index');
+        [ids[i],ids[j]]=[ids[j],ids[i]];
+    }
+    return ids.slice(0,size);
+}
+
 export function buildLinkBatch(world:World[],started:number,selection:'all'|'random',size:number,
     choose:(max:number)=>number=randomInt):LinkBatchPlan{
     if(!Number.isSafeInteger(started)||started<=0||!Number.isSafeInteger(size)||size<1)throw Error('Invalid batch settings');
@@ -70,15 +82,9 @@ export function buildLinkBatch(world:World[],started:number,selection:'all'|'ran
     const {online,targets,held}=registrySites(cleaned);
     const original=registrySites(world);
     if(JSON.stringify(online)!==JSON.stringify(original.online)||JSON.stringify(targets)!==JSON.stringify(original.targets))throw Error('Registry projection changed eligible identity');
-    const ids=online.map(s=>s.id);
-    if(selection==='random'){
-        for(let i=ids.length-1;i>0;i--){
-            const j=choose(i+1);
-            if(!Number.isSafeInteger(j)||j<0||j>i)throw Error('Invalid random index');
-            [ids[i],ids[j]]=[ids[j],ids[i]];
-        }
-        ids.splice(size);
-    }else if(selection!=='all')throw Error('Invalid batch selection');
+    if(selection!=='all'&&selection!=='random')throw Error('Invalid batch selection');
+    const eligibleIds=online.map(s=>s.id);
+    const ids=selection==='random'?randomSourceIds(eligibleIds,size,choose):eligibleIds;
     const shards=[];
     const chunk=Math.max(shardSize,Math.ceil(ids.length/maxShards));
     if(chunk>25)throw Error('Too many sources for one matrix; use random mode');
