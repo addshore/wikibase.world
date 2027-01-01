@@ -18,6 +18,7 @@ export interface WikibaseWriterConfig {
     username: string;
     password: string;
     bot?: boolean;
+    autoRetry?: boolean;
     fetch?: typeof globalThis.fetch;
 }
 
@@ -56,12 +57,14 @@ export function createWikibaseWriter({
     username,
     password,
     bot = false,
+    autoRetry,
     fetch: fetchImpl = globalThis.fetch,
 }: WikibaseWriterConfig): WikibaseWriter {
     const edit = WBEdit({
         instance,
         credentials: { username, password },
         maxlag: 30,
+        ...(autoRetry !== undefined && { autoRetry }),
         bot,
     });
 
