@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { readWorld, type World, safeImportError,createRegistryGuard } from '../sources/metadata-registry.js';
 import { createCloudRegistryFetch } from '../cloud-registry-fetch.js';
-import { captureFullRelationshipSource, fullRunBudgetMs, captureLegacyDepth, createRelationshipTransport, type CaptureResult, type LegacyDepthCapture } from '../relationship-capture.js';
+import { captureFullRelationshipSource, fullRunBudgetMs, batchSourceBudgetMs, captureLegacyDepth, createRelationshipTransport, type CaptureResult, type LegacyDepthCapture } from '../relationship-capture.js';
 import { itemId, obj, registrySites, planRelationships, type RegistryEntity, type RelationshipSchema, type RegistrySite } from '../relationship-plan.js';
 import { auditWikiLinks, type LinkSite } from '../link-audit.js';
 import { selectLinkCandidates } from '../link-candidates.js';
@@ -22,6 +22,7 @@ export interface LinkRunOptions {
     allowlist:string[];
     legacyPages?:number;
     full?:boolean;
+    exhaustive?:boolean;
 }
 // Only report fixed input diagnostics; never print raw arguments or API errors.
 class LinkOptionError extends Error {}
@@ -29,7 +30,7 @@ class LinkOptionError extends Error {}
 export function parseOptions(args:string[]):LinkRunOptions{
     const values=new Map<string,string>();
     for(const arg of args){
-        if(arg==='--write'||arg==='--full'||arg==='--sample-fixture'){
+        if(arg==='--exhaustive'||arg==='--write'||arg==='--full'||arg==='--sample-fixture'){
             const key=arg.slice(2);
             if(values.has(key))throw new LinkOptionError('Repeated mode option');
             values.set(key,'true');
@@ -78,7 +79,9 @@ export function parseOptions(args:string[]):LinkRunOptions{
     }
     if(values.has('full')&&legacyPages!==undefined)throw new LinkOptionError('Choose either modern discovery or legacy review');
     const full=!sample&&legacyPages===undefined;
-    return {limit,after,items,dataLinks,communityLinks,fixture:values.get('fixture'),write,allowlist,legacyPages,full};
+    const exhaustive=values.has('exhaustive');
+    if(exhaustive&&!full)throw new LinkOptionError('Exhaustive mode requires modern discovery');
+    return {exhaustive,limit,after,items,dataLinks,communityLinks,fixture:values.get('fixture'),write,allowlist,legacyPages,full};
 }
 
 interface Fixture {
@@ -144,7 +147,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
         }catch(error){
             // Captured external data and request errors are not printed as
             // raw arbitrary exception objects. The safe collector reports phase.
-            captureRows.push({id,status:'held',limitations:[error instanceof Error&&/^(?:API HTTP \d+|API request or response validation failed|siteinfo identity or namespace mismatch|incomplete property enumeration|captured source identity mismatch|captured target identity mismatch|HTTP 429: stopping external requests for this run|throttled: further external site requests paused|full scan deadline reached)$/.test(error.message)?error.message:'capture failed or incomplete']});
+            captureRows.push({id,status:'held',limitations:[error instanceof Error&&/^(?:API HTTP \d+|API request or response validation failed|siteinfo identity or namespace mismatch|incomplete property enumeration|captured source identity mismatch|captured target identity mismatch|HTTP 429: stopping external requests for this run|throttled: further external site requests paused|source deadline reached|full scan deadline reached)$/.test(error.message)?error.message:'capture failed or incomplete']});
         }
     }
 
@@ -250,7 +253,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
             captureRows.filter(row => row.status==='held').map(row => row.id), proposals),
         schema:deps.schema??{dataProperty:'P55'},
         scope:legacyMode?'legacy hostname-only observations; no modern relationship plan or writes':fullMode?'site links via advertised routes, not destination existence; fully paginated in the selected entity/HTTP(S) scope; incomplete sources are report-only; never infer removals':'positive sampled evidence only; no deletion, negative inference or live write',
-        options:{limit:options.limit,after:options.after,items:options.items,dataLinks:options.dataLinks,communityLinks:options.communityLinks,allowlist:options.allowlist,legacyPages:options.legacyPages,full:options.full===true},
+        options:{exhaustive:options.exhaustive,limit:options.limit,after:options.after,items:options.items,dataLinks:options.dataLinks,communityLinks:options.communityLinks,allowlist:options.allowlist,legacyPages:options.legacyPages,full:options.full===true},
         registry:{eligible:online.length,held},
         selected,nextAfter,remaining,
         revisit: captureRows.filter(row=>row.status!=='observed').map(row=>row.id),
@@ -377,13 +380,19 @@ export async function runRelationshipCli(args:string[]){
             headers.set('Cache-Control','no-cache');
             return get(url,{...init,headers,cache:'no-store'});
         };
-        const ask=createRelationshipTransport(undefined,undefined,options.full?Date.now()+fullRunBudgetMs:undefined);
+        const deadline=options.full?Date.now()+fullRunBudgetMs:undefined;
+        const ask=createRelationshipTransport(undefined,undefined,deadline);
+        // Only a deliberate single-QID retry can use the full run budget.
+        const sourceLimit=options.items?.length===1?fullRunBudgetMs:batchSourceBudgetMs;
         const schema=options.legacyPages===undefined?await verifyRelationshipSchema(freshGet):confirmedSchema;
         const readLinkRegistry = () => readWorld(options.write ? freshGet : get,{includeRecordedLinks:true});
         const registry=options.write?createGuardedLinkRegistry(readLinkRegistry,createRegistryGuard(freshGet)):readLinkRegistry;
         const claims=(ids:string[])=>readRelationshipClaims(ids,freshGet);
         const redirects=(ids:string[],world:World[])=>readLegacyRedirects(ids,world,freshGet);
-        dependencies={schema,registry,claims,redirects,legacyCapture:(source,pages)=>captureLegacyDepth(source,ask,pages),fullCapture:(source,sites)=>captureFullRelationshipSource(source,sites,ask,{dataLinks:options.dataLinks,communityLinks:options.communityLinks}),capture:async()=>{throw Error('Live sampling disabled');}};
+        dependencies={schema,registry,claims,redirects,
+            legacyCapture:(source,pages)=>captureLegacyDepth(source,ask,pages),
+            fullCapture:(source,sites)=>captureFullRelationshipSource(source,sites,ask,options,sourceLimit,deadline),
+            capture:async()=>{throw Error('Live sampling disabled');}};
         if(edit)writeDependencies={registry,claims:ids=>readRelationshipClaims(ids,freshGet,true),redirects,edit,pause:()=>new Promise(resolve=>setTimeout(resolve,1000))};
     }
     const report=await runLinkDiscovery(options,dependencies);
@@ -392,7 +401,13 @@ export async function runRelationshipCli(args:string[]){
     console.log(JSON.stringify(delivery,null,2));
     console.error(JSON.stringify({selected:report.selected,nextAfter:report.nextAfter,remaining:report.remaining,revisit:report.revisit,...report.summary,
         ...(writes&&{attemptedEdits:writes.attemptedEdits,verifiedEdits:writes.verifiedEdits,attempted:writes.attempted,written:writes.written,writeHeld:writes.held,writeFailed:writes.failed})}));
-    if((report.selected.length && report.held.length===report.selected.length)||writes?.failed||writes?.stopped)process.exitCode=1;
+    // An empty cursor is a normal end of range. A nonempty full run that
+    // didn't finish a single wiki (including a mix of held and incomplete)
+    // must not look like a successful no-op. Still emit the report above.
+    const noProgress=report.selected.length>0 && (options.full
+        ? report.completed.length===0 : report.held.length===report.selected.length);
+    if(noProgress)console.error('No selected wiki finished scanning; see the revisit list.');
+    if(noProgress||writes?.failed||writes?.stopped)process.exitCode=1;
     return delivery;
 }
 

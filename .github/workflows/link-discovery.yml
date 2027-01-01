@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        description: Wikis to scan in full (1–25). No per-wiki sample limit.
+        description: Wikis to scan (1–25). Up to 5 minutes each in a batch.
         required: true
         default: '5'
         type: string
@@ -14,7 +14,7 @@ on:
         default: ''
         type: string
       items:
-        description: Or inspect these exact source QIDs (comma-separated)
+        description: Or provide source QIDs (comma-separated). One explicit QID gets up to 40 minutes.
         required: false
         default: ''
         type: string
@@ -28,6 +28,10 @@ on:
         required: true
         default: true
         type: boolean
+      exhaustive:
+        description: "Comparison: read every entity instead of using the property backlink index (slower)"
+        type: boolean
+        default: false
       legacy_pages:
         description: "Legacy comparison only (blank = full scan; e.g. 5 pages of 500, one exact QID, no writes)"
         required: false
@@ -76,6 +80,7 @@ jobs:
           DATA_LINKS: ${{ inputs.data_links }}
           COMMUNITY_LINKS: ${{ inputs.community_links }}
           LEGACY_PAGES: ${{ inputs.legacy_pages }}
+          EXHAUSTIVE: ${{ inputs.exhaustive }}
           WRITE: ${{ inputs.write }}
           ALLOWLIST: ${{ inputs.allowlist }}
           TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
@@ -89,6 +94,7 @@ jobs:
           if [[ -n "$ITEMS" ]]; then args+=("--items=$ITEMS"); fi
           if [[ -n "$ALLOWLIST" ]]; then args+=("--allowlist=$ALLOWLIST"); fi
           if [[ -n "$LEGACY_PAGES" ]]; then args+=("--legacy-pages=$LEGACY_PAGES"); fi
+          if [[ "$EXHAUSTIVE" == "true" ]]; then args+=(--exhaustive); fi
           if [[ "$WRITE" == "true" ]]; then args+=(--write); fi
           node --import tsx src/rewrite/cli/discover-links.ts "${args[@]}" > link-discovery.json
       - name: Summarize results
@@ -100,14 +106,38 @@ jobs:
           let report;
           try { report = JSON.parse(fs.readFileSync('link-discovery.json')); }
           catch { process.exit(0); }
+          const deferred = report.evidence.filter(s =>
+            ['size','source-deadline'].includes(s.fullCoverage?.stopped) ||
+            s.limitations.includes('source deadline reached'));
           const lines = [
             '## Wikibase link discovery — ' + report.mode,
             '',
+            ...(report.options.full ? ['Method: '+(report.options.exhaustive?'exhaustive':'property-first'),
+              ...report.evidence.filter(s=>s.fullCoverage?.index).map(s=>{
+                const i=s.fullCoverage.index;
+                return '- '+s.id+': '+i.properties+' properties queried/planned, '+i.pages+' backlink pages, '+i.rows+' rows, '+i.candidates+' unique non-property candidates ('+i.status+')';
+              })] : []),
             'Source selection: ' + (report.selected.join(', ') || 'none'),
             'Next after: ' + (report.nextAfter ?? 'explicit source selection'),
             'Remaining eligible sources: ' + (report.remaining ?? 'explicit source selection'),
             'Completed source acquisitions: ' + (report.completed.join(', ') || 'none'),
             'Incomplete / legacy / held; revisit as needed: ' + (report.revisit.join(', ') || 'none'),
+            ...(report.options.full && report.selected.length && !report.completed.length
+              ? ['**No selected wiki completed. No partial scan is eligible for edits.**'] : []),
+            ...(deferred.length ? [
+              '',
+              '### Time-limited sources',
+              'Retry one source at a time via Items (up to 40 minutes). No partial writes.',
+              ...deferred.map(s => {
+                const c = s.fullCoverage;
+                const listed = Object.values(c?.entities ?? {}).reduce((n,p)=>n+(p.listed??0),0);
+                const reason = c?.stopped==='size'
+                  ? listed + ' IDs listed; fetching claims alone needed at least ' +
+                    Math.floor(c.budget.minFetchMs/1000) + 's more'
+                  : 'source time limit reached';
+                return '- [' + s.id + '](https://wikibase.world/wiki/Item:' + s.id + '): ' + reason;
+              }),
+            ] : []),
             ...(report.planningLimitations??[]).map(reason=>'- '+reason),
             '',
             ...Object.entries(report.summary).filter(([,v]) => typeof v !== 'object').map(([k,v]) => '- ' + k + ': ' + v),
@@ -144,10 +174,12 @@ jobs:
               '',
               '### Full acquisition: ' + s.id + ' — ' + s.status,
               '',
-              '| Phase | Status | API pages | Rows captured |',
-              '|---|---|---:|---:|',
+              ...(s.fullCoverage.budget ? ['Scan time: ' + Math.round(s.fullCoverage.budget.elapsedMs/1000) +
+                's of ' + Math.round(s.fullCoverage.budget.limitMs/1000) + 's available.', ''] : []),
+              '| Phase | Status | API pages | IDs listed | Rows captured |',
+              '|---|---|---:|---:|---:|',
               ...Object.entries({...s.fullCoverage.entities,...s.fullCoverage.rendered}).map(([name,p]) =>
-                '| ' + name + ' | ' + p.status + ' | ' + p.pages + ' | ' + p.rows + ' |'),
+                '| ' + name + ' | ' + p.status + ' | ' + p.pages + ' | ' + (p.listed ?? '—') + ' | ' + p.rows + ' |'),
               '',
               'Targets: ' + s.fullCoverage.targets.profilesVerified + '/' + s.fullCoverage.targets.matched +
                 ' site profiles verified (page existence not checked); ' + (s.fullCoverage.targets.complete?'complete':'incomplete') +

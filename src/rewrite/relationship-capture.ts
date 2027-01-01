@@ -1,5 +1,5 @@
 import { publicSnapshotFetch, validateSnapshotUrl } from '../snapshot-network.js';
-import { auditWikiLinks, formatterBackfillCandidates, formatterDefinitionHosts, type LinkSite, type PageSource, type RenderedLink } from './link-audit.js';
+import { linkPropertyIds, auditWikiLinks, formatterBackfillCandidates, formatterDefinitionHosts, type LinkSite, type PageSource, type RenderedLink } from './link-audit.js';
 import { arr, obj, type RegistrySite } from './relationship-plan.js';
 import { discover } from './link-property-discovery.mjs';
 import { manifestQuality } from './link-manifest-quality.mjs';
@@ -7,6 +7,7 @@ import { manifestQuality } from './link-manifest-quality.mjs';
 const agent = 'WikibaseWorld-Addbot-LinkDiscovery/1.0 (https://github.com/addshore/wikibase.world)';
 const idPattern = /^[PQL][1-9]\d*$/;
 const batchSize = 50;
+const requestIntervalMs = 1250;
 const pageBudget = 5;
 const targetSiteBudget = 12;
 const targetEntityBudget = 50;
@@ -38,9 +39,9 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
     // and destination roles validate their requirements independently;
     // in particular we never share mutable source entities between scans.
     const siteinfo=new Map<string,Obj>();
-    let lastRequest = 0;
+    let lastRequest = -Infinity;
     let throttled = false;
-    return async (site:RegistrySite,endpoint:URL,params?:Params):Promise<Obj>=>{
+    return async (site:RegistrySite,endpoint:URL,params?:Params,sourceDeadlineMs?:number):Promise<Obj>=>{
         const root=new URL(site.baseUrl);
         const url=new URL(endpoint);
         validateSnapshotUrl(url);
@@ -49,23 +50,37 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
             throw new CaptureError('unsafe or unregistered API endpoint');
         }
         if(throttled)throw new CaptureError('throttled: further external site requests paused');
-        if(deadlineMs!==undefined&&Date.now()>=deadlineMs)throw new CaptureError('full scan deadline reached');
+        // Share pacing, siteinfo and 429 state across sources. Only this
+        // deadline changes, including while verifying a source's targets.
+        const end=Math.min(deadlineMs??Infinity,sourceDeadlineMs??Infinity);
+        const expired=()=>new CaptureError(end===deadlineMs?'full scan deadline reached':'source deadline reached');
+        if(Date.now()>=end)throw expired();
         if(params)url.search=new URLSearchParams({...params,format:'json',formatversion:'2'}).toString();
         const cacheKey=params?.action==='query'&&params.meta==='siteinfo'?site.id+'|'+url.href:undefined;
         if(cacheKey&&siteinfo.has(cacheKey))return siteinfo.get(cacheKey)!;
-        const delay=Math.max(0,1250-(Date.now()-lastRequest));
+        const delay=Math.max(0,requestIntervalMs-(Date.now()-lastRequest));
+        if(Date.now()+delay>=end)throw expired();
         if(delay)await sleep(delay);
-        lastRequest=Date.now();
-        if(deadlineMs!==undefined&&lastRequest>=deadlineMs)throw new CaptureError('full scan deadline reached');
-        const timeout=deadlineMs===undefined?25_000:Math.min(25_000,Math.max(1,deadlineMs-lastRequest));
-        const response=await get(url,{headers:{'User-Agent':agent},redirect:'error',signal:AbortSignal.timeout(timeout)});
+        const start=Date.now();
+        if(start>=end)throw expired();
+        lastRequest=start;
+        const timeout=Math.min(25_000,end-lastRequest);
+        let response:Response;
+        try{
+            response=await get(url,{headers:{'User-Agent':agent},redirect:'error',signal:AbortSignal.timeout(timeout)});
+        }catch(error){
+            if(Date.now()>=end)throw expired();
+            throw error;
+        }
         if(response.status===429){
             throttled=true;
             throw new CaptureError('HTTP 429: stopping external requests for this run');
         }
+        if(Date.now()>=end)throw expired();
         if(response.status!==200)throw new CaptureError('API HTTP '+response.status);
         if(response.url&&new URL(response.url).origin!==root.origin)throw new CaptureError('unexpected response origin');
         const payload=obj(await response.json());
+        if(Date.now()>=end)throw expired();
         if(payload.error||payload.warnings)throw new CaptureError('API error or warning');
         if(cacheKey)siteinfo.set(cacheKey,payload);
         return payload;
@@ -157,11 +172,11 @@ async function listProperties(source:RegistrySite,p:Profile,ask:Requester){
     return {ids:[...ids],complete:!continuation};
 }
 
-async function getEntities(site:RegistrySite,p:Profile,ids:string[],ask:Requester,includeClaims=true){
+async function getEntities(site:RegistrySite,p:Profile,ids:string[],ask:Requester,includeClaims=true,claimsOnly=false){
     for(let i=0;i<ids.length;i+=batchSize){
         const batch=[...new Set(ids.slice(i,i+batchSize))];
         if(!batch.length)continue;
-        const data=await ask(site,p.api,{action:'wbgetentities',ids:batch.join('|'),props:includeClaims?'info|claims|datatype|labels|aliases':'info',languages:'en',redirects:'no'});
+        const data=await ask(site,p.api,{action:'wbgetentities',ids:batch.join('|'),props:claimsOnly?'info|claims':includeClaims?'info|claims|datatype|labels|aliases':'info',languages:'en',redirects:'no'});
         const entities=obj(data.entities);
         for(const id of batch){
             const e=obj(entities[id]);
@@ -397,7 +412,7 @@ function referencedHosts(source:LinkSite){
 
 export async function captureRelationshipSource(
     source:RegistrySite, registry:RegistrySite[], ask:Requester,
-    modes={dataLinks:true,communityLinks:true},
+    modes:{dataLinks:boolean;communityLinks:boolean;exhaustive?:boolean}={dataLinks:true,communityLinks:true},
 ):Promise<CaptureResult>{
     const p=await profile(source,ask);
     const limitations:string[]=[];
@@ -572,16 +587,74 @@ export async function captureLegacyDepth(
     return {source:source.id,standalone,event};
 }
 
-interface FullPhase {status:'complete'|'incomplete'|'not-requested';pages:number;rows:number;reason?:string}
+interface FullPhase {
+    status:'complete'|'incomplete'|'not-requested';
+    pages:number;
+    rows:number;
+    listed?:number;
+    reason?:string;
+}
 export interface FullCoverage {
+    index?:FullPhase & {properties:number; candidates:number};
     entities:Record<string,FullPhase>;
     rendered:Record<string,FullPhase>;
     starterSources:'complete'|'incomplete'|'not-requested';
     targets:{matched:number;profilesVerified:number;entitiesRequested:number;entitiesChecked:number;complete:boolean};
-    stopped?:'http-429'|'deadline';
+    stopped?:'http-429'|'deadline'|'source-deadline'|'size';
+    budget?:{limitMs:number; elapsedMs:number; minFetchMs?:number};
 }
 const newFullPhase=():FullPhase=>({status:'incomplete',pages:0,rows:0});
 export const fullRunBudgetMs=40*60*1000;
+export const batchSourceBudgetMs=5*60*1000;
+
+/** Traverse all backlink pages for each group. A property page with no
+ * links may omit linkshere, but the page itself must still be present. */
+async function indexCandidates(source:RegistrySite,p:Profile,ask:Requester,wanted:string[],namespaces:Obj[],
+    index:FullPhase,candidates:Map<string,Obj>,checkTime:()=>void){
+    const lhnamespace=namespaces.map(n=>Number(n.id)).sort((a,b)=>a-b).join('|');
+    const pageIds=new Map<number,string>();
+    for(let i=0;i<wanted.length;i+=batchSize){
+        const batch=wanted.slice(i,i+batchSize);
+        const titles=batch.map(id=>p.site.entities![id].title).join('|');
+        const seen=new Set<string>();
+        let continuation:Params|undefined={};
+        while(continuation){
+            const data=await ask(source,p.api,{action:'query',prop:'linkshere',titles,lhnamespace,
+                lhshow:'!redirect',lhlimit:'500',lhprop:'pageid|title',...continuation});
+            const pages=obj(data.query).pages;
+            const remaining=new Set(batch);
+            if(!Array.isArray(pages)||pages.length!==batch.length)throw new CaptureError('incomplete property backlink response');
+            let rows=0;
+            for(const raw of pages){
+                const page=obj(raw);
+                const property=batch.find(id=>p.site.entities![id].title===page.title);
+                if(!property||!remaining.delete(property)||page.ns!==p.site.entities![property].ns||
+                    !Number.isSafeInteger(page.pageid)||page.pageid!==p.site.entities![property].pageid||
+                    Object.hasOwn(page,'missing')||('linkshere' in page&&!Array.isArray(page.linkshere))){
+                    throw new CaptureError('property backlink identity mismatch');
+                }
+                for(const entry of arr(page.linkshere)){
+                    const row=obj(entry),ns=namespaces.find(n=>n.id===row.ns);
+                    const id=ns&&typeof row.title==='string'?idForTitle(row.title,ns):undefined;
+                    const prefix=ns?.defaultcontentmodel==='wikibase-property'?'P':ns?.defaultcontentmodel==='wikibase-item'?'Q':'L';
+                    const pid=Number(row.pageid);
+                    if(!id||!id.startsWith(prefix)||!Number.isSafeInteger(row.pageid)||pid<1||
+                        (pageIds.has(pid)&&pageIds.get(pid)!==id)||++rows>500)throw new CaptureError('invalid backlink source');
+                    pageIds.set(pid,id);
+                    const previous=prefix==='P'?p.site.entities![id]:candidates.get(id);
+                    if((prefix==='P'&&!previous)||(previous&&(previous.pageid!==pid||previous.title!==row.title))){
+                        throw new CaptureError('conflicting backlink source');
+                    }
+                    if(prefix!=='P')candidates.set(id,row);
+                }
+            }
+            index.pages++;index.rows+=rows;
+            checkTime();
+            continuation=nextToken(data,'lhcontinue',seen);
+            if(!continuation&&data.batchcomplete!==true)throw new CaptureError('backlink batch never completed');
+        }
+    }
+}
 
 /**
  * Uncapped pagination within selected source, supported entity namespaces
@@ -590,23 +663,45 @@ export const fullRunBudgetMs=40*60*1000;
  * if a later page or target API fails.
  */
 export async function captureFullRelationshipSource(
-    source:RegistrySite,registry:RegistrySite[],ask:Requester,
-    modes={dataLinks:true,communityLinks:true},
+    source:RegistrySite,registry:RegistrySite[],request:Requester,
+    modes:{dataLinks:boolean;communityLinks:boolean;exhaustive?:boolean}={dataLinks:true,communityLinks:true},
+    limitMs=batchSourceBudgetMs,runDeadline=Infinity,
 ):Promise<CaptureResult>{
+    const started=Date.now();
+    const sourceDeadline=started+limitMs;
+    const end=Math.min(sourceDeadline,runDeadline);
+    const ask:Requester=(site,endpoint,params)=>request(site,endpoint,params,sourceDeadline);
     const p=await profile(source,ask);
     const limitations:string[]=[];
-    const coverage:FullCoverage={entities:{},rendered:{},starterSources:'not-requested',
+    const budget:NonNullable<FullCoverage['budget']>={limitMs:Math.max(0,end-started),elapsedMs:0};
+    const coverage:FullCoverage={budget,entities:{},rendered:{},starterSources:'not-requested',
         targets:{matched:0,profilesVerified:0,entitiesRequested:0,entitiesChecked:0,complete:false}};
+    function recordStop(reason:string){
+        if(/429|throttled/.test(reason))coverage.stopped='http-429';
+        else if(reason.includes('source deadline'))coverage.stopped='source-deadline';
+        else if(reason.includes('deadline'))coverage.stopped='deadline';
+    }
     function failed(phase:string,error:unknown){
         const reason=safeReason(error);
-        if(/429|throttled/.test(reason))coverage.stopped='http-429';
-        else if(/deadline/.test(reason))coverage.stopped='deadline';
+        recordStop(reason);
         limitations.push(phase+': '+reason);
         return reason;
     }
     const models=['wikibase-property','wikibase-item','wikibase-lexeme'];
-    // Each source entity page is enumerated and hydrated immediately so
-    // a failure in a subsequent page does not erase earlier evidence.
+    // List non-redirect IDs before fetching claims. Page counts include
+    // unrelated content, and a high QID need not mean a dense namespace.
+    const pending=new Map<string,string[]>();
+    const indexed=modes.exhaustive===false;
+    let queuedFetches=0;
+    function checkTime(fetches:number){
+        // Even if the first fetch starts immediately, batches must be paced.
+        const minFetchMs=Math.max(0,fetches-1)*requestIntervalMs;
+        if(minFetchMs>0&&Date.now()+minFetchMs>=end){
+            budget.minFetchMs=minFetchMs;
+            coverage.stopped='size';
+            throw new CaptureError('listed entities cannot fit remaining time');
+        }
+    }
     for(const model of models){
         const ns=Object.values(p.namespaces).filter(n=>n.defaultcontentmodel===model);
         const phase=coverage.entities[model]=newFullPhase();
@@ -616,7 +711,9 @@ export async function captureFullRelationshipSource(
         if(coverage.stopped){phase.reason='scan stopped';continue;}
         try{
             if(ns.length!==1||!Number.isSafeInteger(ns[0].id))throw new CaptureError('entity namespace missing or ambiguous');
+            if(indexed&&model!=='wikibase-property')continue;
             const seen=new Set<string>(),ids=new Set<string>();
+            phase.listed=0;
             let continuation:Params|undefined={};
             const prefix=model==='wikibase-property'?'P':model==='wikibase-item'?'Q':'L';
             while(continuation){
@@ -625,29 +722,86 @@ export async function captureFullRelationshipSource(
                 const rows=obj(data.query).allpages;
                 if(!Array.isArray(rows)||rows.length>500)throw new CaptureError('incomplete entity enumeration');
                 const next=nextToken(data,'apcontinue',seen);
-                const batch:string[]=[];
                 for(const raw of rows){
                     const row=obj(raw);
                     const id=typeof row.title==='string'&&row.ns===ns[0].id?idForTitle(row.title,ns[0]):undefined;
                     if(!id||!id.startsWith(prefix)||ids.has(id))throw new CaptureError('invalid or duplicate entity enumeration');
-                    ids.add(id);batch.push(id);
+                    ids.add(id);
                 }
                 phase.pages++;
-                try{
-                    await getEntities(source,p,batch,ask);
-                    if(batch.some(id=>Object.hasOwn(obj(p.site.entities![id]),'missing')||obj(p.site.entities![id]).redirects)){
-                        throw new CaptureError('entity disappeared or redirected during scan');
-                    }
-                }finally{phase.rows+=batch.filter(id=>p.site.entities![id]&&!Object.hasOwn(p.site.entities![id],'missing')&&!p.site.entities![id].redirects).length;}
+                phase.listed=ids.size;
+                checkTime(queuedFetches+Math.ceil(ids.size/batchSize));
                 continuation=next;
             }
-            phase.status='complete';
+            pending.set(model,[...ids]);
+            queuedFetches+=Math.ceil(ids.size/batchSize);
         }catch(error){phase.reason=failed(model,error);}
     }
-    const scannedNamespaces=Object.values(p.namespaces).filter(n=>n.id===0||models.includes(String(n.defaultcontentmodel))).map(n=>String(n.id));
+    // All namespaces share the same clock. Never fetch a partial list as
+    // though it represented a full namespace or publish a partial scan.
+    for(const [model,ids] of pending){
+        const phase=coverage.entities[model];
+        if(coverage.stopped){phase.reason='scan stopped';continue;}
+        try{
+            await getEntities(source,p,ids,ask);
+            phase.status='complete';
+        }catch(error){phase.reason=failed(model,error);}
+        const entities=p.site.entities!;
+        phase.rows=ids.filter(id=>entities[id]&&!Object.hasOwn(entities[id],'missing')&&!entities[id].redirects).length;
+        if(phase.rows!==ids.length && phase.status==='complete'){
+            phase.status='incomplete';
+            phase.reason=failed(model,new CaptureError('entity disappeared or redirected during scan'));
+        }
+    }
+    let manifestReview:CaptureResult['manifestReview'];
+    if(modes.dataLinks&&!coverage.stopped){
+        manifestReview=await detectFormatterRoles(source,p,ask,limitations);
+        limitations.forEach(recordStop);
+    }
+    if(indexed&&modes.dataLinks&&!coverage.stopped&&coverage.entities['wikibase-property'].status==='complete'&&
+        models.slice(1).every(m=>!coverage.entities[m].reason||coverage.entities[m].status==='not-requested')){
+        const index=coverage.index={...newFullPhase(),properties:0,candidates:0};
+        const candidates=new Map<string,Obj>();
+        try{
+            const properties=Object.values(p.site.entities!);
+            if(properties.some(e=>typeof e.datatype!=='string'||!e.datatype))throw new CaptureError('missing property datatype');
+            const wanted=linkPropertyIds(p.site);
+            index.properties=wanted.length;
+            const namespaces=Object.values(p.namespaces).filter(n=>models.includes(String(n.defaultcontentmodel)));
+            await indexCandidates(source,p,ask,wanted,namespaces,index,candidates,()=>{
+                index.candidates=candidates.size;
+                checkTime(Math.ceil(candidates.size/batchSize));
+            });
+            index.status='complete';
+            // Backlinks include qualifiers, references and incidental mentions.
+            // Use real main statements as evidence, never the index itself.
+            await getEntities(source,p,[...candidates.keys()].sort(),ask,true,true);
+            for(const [id,row] of candidates){
+                const e=p.site.entities![id];
+                if(e.redirects||Object.hasOwn(e,'missing')||e.title!==row.title||e.pageid!==row.pageid||
+                    e.ns!==row.ns||!Number.isSafeInteger(e.lastrevid)||Number(e.lastrevid)<1){
+                    throw new CaptureError('backlink source identity mismatch');
+                }
+            }
+            for(const model of models.slice(1)){
+                const phase=coverage.entities[model];
+                if(phase.status==='not-requested')continue;
+                const ns=namespaces.find(n=>n.defaultcontentmodel===model)!;
+                phase.rows=phase.listed=[...candidates.values()].filter(row=>row.ns===ns.id).length;
+                phase.status='complete';
+            }
+        }catch(error){
+            index.status='incomplete';
+            index.reason=failed('linkshere',error);
+        }
+    }
+    const scannedNamespaces=Object.values(p.namespaces).filter(n=>indexed
+        ? modes.communityLinks&&n.id===0&&!models.includes(String(n.defaultcontentmodel))&&n.defaultcontentmodel!=='EntitySchema'
+        : n.id===0||models.includes(String(n.defaultcontentmodel))).map(n=>String(n.id));
     p.site.rendered=[];
     for(const protocol of ['https','http']){
         const phase=coverage.rendered[protocol]=newFullPhase();
+        if(!scannedNamespaces.length){phase.status='not-requested';continue;}
         if(coverage.stopped){phase.reason='scan stopped';continue;}
         try{
             const seen=new Set<string>();
@@ -673,21 +827,12 @@ export async function captureFullRelationshipSource(
             phase.status='complete';
         }catch(error){phase.reason=failed('rendered '+protocol,error);}
     }
-    let manifestReview:CaptureResult['manifestReview'];
-    if(modes.dataLinks&&!coverage.stopped){
-        // With all properties and source claims fetched, backlink sampling
-        // would be redundant. Reuse the same role/manifest quality rules.
-        manifestReview=await detectFormatterRoles(source,p,ask,limitations);
-        if(limitations.some(l=>/429|throttled/.test(l)))coverage.stopped='http-429';
-        if(limitations.some(l=>/deadline/.test(l)))coverage.stopped='deadline';
-    }
     if(modes.communityLinks){
         if(!coverage.stopped){
             const before=limitations.length;
             await capturePageSources(source,p,ask,limitations,true);
             coverage.starterSources=limitations.length===before?'complete':'incomplete';
-            if(limitations.slice(before).some(l=>/429|throttled/.test(l)))coverage.stopped='http-429';
-            if(limitations.slice(before).some(l=>/deadline/.test(l)))coverage.stopped='deadline';
+            limitations.slice(before).forEach(recordStop);
         }else coverage.starterSources='incomplete';
     }
 
@@ -708,8 +853,9 @@ export async function captureFullRelationshipSource(
         }catch(error){failed('target '+target.id,error);}
     }
     coverage.targets.complete=coverage.targets.profilesVerified===matching.length;
+    budget.elapsedMs=Date.now()-started;
     const complete=!coverage.stopped&&Object.values(coverage.entities).every(x=>x.status!=='incomplete')&&
-        Object.values(coverage.rendered).every(x=>x.status==='complete')&&coverage.starterSources!=='incomplete'&&coverage.targets.complete;
+        coverage.index?.status!=='incomplete'&&Object.values(coverage.rendered).every(x=>x.status!=='incomplete')&&coverage.starterSources!=='incomplete'&&coverage.targets.complete;
     // "Complete" refers to this explicit acquisition scope, not all RDF
     // semantics, namespace content models, third-party installations or
     // time consistency across a long series of Action API requests.
