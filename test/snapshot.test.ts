@@ -1,7 +1,8 @@
+import { runSnapshotCli } from '../cmd/snapshot.js';
 import { prepareSnapshotWrite } from '../src/snapshot-write.js';
 import { strict as assert } from 'node:assert';
 import { describe, it } from 'node:test';
-import { RepositoryNotDetected, apiCandidates, loadTargets, parseSiteinfo, planSnapshot, scrapeSnapshot, targetFromEntity } from '../src/snapshot.js';
+import { RepositoryNotDetected, apiCandidates, loadTargets, parseSiteinfo, planSnapshot, scrapeSnapshot, snapshotAvailability, targetFromEntity } from '../src/snapshot.js';
 const fixture = {
     general: { generator: 'MediaWiki 1.43.9', phpversion: '8.4.0', dbtype: 'mysql', dbversion: '10.11' },
     statistics: { edits: 250, users: 5, activeusers: 0, pages: 10 },
@@ -12,6 +13,49 @@ const claims = { P3: [claim({ id: 'Q10' })], P1: [claim('https://wiki.example/')
 const respond = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 
 describe('standalone snapshot', () => {
+    it('uses only the best availability rank, holding unknown and conflicting values', () => {
+        const status = (id: string, rank = 'normal') => claim({ id }, { rank });
+        const online = status('Q54');
+        const offline = status('Q57');
+        assert.equal(snapshotAvailability({}), 'eligible');
+        assert.equal(snapshotAvailability({ P13: [status('Q72', 'deprecated')] }), 'eligible');
+        assert.equal(snapshotAvailability({ P13: [online, status('Q72', 'preferred')] }), 'offline');
+        assert.equal(snapshotAvailability({ P13: [offline, status('Q54', 'preferred')] }), 'eligible');
+        assert.equal(snapshotAvailability({ P13: [online, offline] }), 'availability-review');
+        assert.equal(snapshotAvailability({ P13: [status('Q999')] }), 'availability-review');
+        assert.equal(snapshotAvailability({ P13: [online, { rank: 'preferred', mainsnak: { snaktype: 'somevalue' } }] }), 'availability-review');
+    });
+    it('filters before scraping in both CLI modes and accepts an offline-only no-op', async t => {
+        const rows: string[] = [];
+        t.mock.method(console, 'log', (line: string) => rows.push(JSON.parse(line).status));
+        const sites = new Set<string>();
+        const statuses = [['Q57'], ['Q72'], ['Q1345', 'Q57'], ['Q1345'], ['Q54']];
+        const entities = statuses.map((values, i) => ({
+            id: 'Q' + (i + 1), claims: { ...claims, P1: [claim('https://site' + i + '.example')], P13: values.map(id => claim({ id })) },
+        }));
+        const registry: typeof fetch = async input => {
+            const params = new URL(String(input)).searchParams;
+            if (params.has('meta')) return respond({ query: fixture });
+            if (params.has('list')) return respond({ query: { allpages: entities.map(e => ({ title: 'Item:' + e.id })) } });
+            return respond({ entities: Object.fromEntries(entities.map(e => [e.id, e])) });
+        };
+        const siteFetch: typeof fetch = async input => {
+            sites.add(new URL(String(input)).hostname);
+            return respond({ query: { ...fixture, allpages: [], recentchanges: [{ title: 'Item:Q1' }] } });
+        };
+        const previous = process.exitCode;
+        try {
+            await runSnapshotCli(['--items=Q1,Q2'], { fetch: registry, siteFetch });
+            assert.equal(process.exitCode, previous);
+            assert.equal(sites.size, 0);
+            assert.deepEqual(rows.splice(0), ['offline', 'offline']);
+            await runSnapshotCli(['--all'], { fetch: registry, siteFetch });
+            assert.deepEqual([...sites].sort(), ['site3.example', 'site4.example']);
+            assert.deepEqual(rows, ['offline', 'offline', 'availability-review', 'ok', 'ok']);
+        } finally {
+            process.exitCode = previous;
+        }
+    });
     it('maps siteinfo values and explicit entity types and preserves zero counts', () => {
         assert.deepEqual(parseSiteinfo(fixture), { values: { P12: ['Q51','Q52'], P57: '1.43.9', P68: '8.4.0', P69: 'mysql', P70: '10.11', P59: 250, P60: 5, P61: 0, P62: 10 }, itemNamespace: 120, propertyNamespace: 122 });
         assert.equal(parseSiteinfo({ statistics: { edits: -1, pages: 'NaN' } }).values.P59, undefined);
