@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { describe, it } from 'node:test';
-import { prepareSnapshotWrite, verifySnapshotRevision } from '../src/snapshot-write.js';
+import { prepareSnapshotWrite, selectSnapshotWriteClaims, verifySnapshotRevision } from '../src/snapshot-write.js';
 const target = { id: 'Q24', site: 'https://example.org/', lastrevid: 100, claims: {} };
 const claim = (property: string, value: unknown, datatype: 'quantity' | 'string', extra = {}) => ({
     id: 'Q24$' + property, rank: 'normal', mainsnak: { snaktype: 'value', datatype, datavalue: { value } }, ...extra,
@@ -80,7 +80,6 @@ const entityClaim = (id: string, extra = {}) => ({
 });
 describe('append-only supported entity types', () => {
     it('adds only observed missing types, preserves sourced and other types, and is idempotent', async () => {
-        const { selectSnapshotWriteClaims } = await import('../src/snapshot-write.js');
         const existing = [entityClaim('Q51', { references: [{ snaks: {} }] }), entityClaim('Q52'), entityClaim('Q120')];
         const t = { ...target, claims: { P12: existing } };
         const before = structuredClone(t);
@@ -97,14 +96,12 @@ describe('append-only supported entity types', () => {
         assert.deepEqual(selectSnapshotWriteClaims(next), []);
         assert.equal(next.changes.find(c => c.property === 'P12')?.action, 'same');
     });
-    it('allows positive P12 additions only, never opens scalar missing-claim writes', async () => {
-        const { selectSnapshotWriteClaims } = await import('../src/snapshot-write.js');
+    it('allows positive P12 additions only, never opens missing-count writes', async () => {
         const p = prepareSnapshotWrite({ ...target, claims: { P57: [claim('P57','1.43','string')] } }, { P12: ['Q51','Q52'], P57: '1.44', P59: 100 });
         assert.deepEqual(selectSnapshotWriteClaims(p).map(c => c.mainsnak.property), ['P12','P12','P57']);
         assert.equal(p.changes.find(c => c.property === 'P59')?.action, 'review');
     });
     it('holds duplicate, conflicting, non-normal, qualified, malformed, and no-value P12 statements', async () => {
-        const { selectSnapshotWriteClaims } = await import('../src/snapshot-write.js');
         const q51 = entityClaim('Q51');
         for (const existing of [
             [q51,q51], [entityClaim('Q51',{rank:'preferred'})], [entityClaim('Q51',{rank:'deprecated'})],
@@ -127,5 +124,46 @@ describe('append-only supported entity types', () => {
         assert.deepEqual(prepareSnapshotWrite({...target,claims:{P12:[entityClaim('Q51')]}},{}).claims,[]);
         assert.deepEqual(prepareSnapshotWrite(target,{P12:['Q51','Q51']}).claims,[]);
         assert.deepEqual(prepareSnapshotWrite({...target,claims:{P12:null as unknown as []}},{P12:['Q51']}).claims,[]);
+    });
+});
+
+describe('snapshot software backfill', () => {
+    const software = { P57: '1.45.0-wmf.1', P68: '8.3.37', P69: 'mysql', P70: '10.5.15-MariaDB-log' };
+    it('adds the four observed strings once, never missing counts', () => {
+        const plan = prepareSnapshotWrite(target, { ...software, P58: 1, P59: 2, P60: 3, P61: 0, P62: 5, P67: 6 });
+        const selected = selectSnapshotWriteClaims(plan);
+        assert.deepEqual(selected, Object.entries(software).map(([property, value]) => ({
+            type: 'statement', rank: 'normal', mainsnak: { property, snaktype: 'value', datatype: 'string', datavalue: { type: 'string', value } },
+        })));
+        assert.equal(plan.changes.filter(c => c.action === 'review').length, 6);
+        const claims = Object.fromEntries(selected.map(c => [c.mainsnak.property, [c]]));
+        assert.deepEqual(selectSnapshotWriteClaims(prepareSnapshotWrite({ ...target, claims }, software)), []);
+    });
+    it('combines additions with GUID updates but never appends around protected claims', () => {
+        const existing = claim('P69', 'postgres', 'string');
+        for (const P69 of [[existing, existing], [{ ...existing, rank: 'preferred' }], [{ ...existing, references: [{}] }],
+            [{ ...existing, qualifiers: { P1: [{}] } }], [{ mainsnak: { snaktype: 'novalue' } }], null as unknown as []]) {
+            const claims = { P57: [claim('P57', '1.43', 'string')], P69 };
+            const plan = prepareSnapshotWrite({ ...target, claims }, { ...software, P12: ['Q51'], P59: 100 });
+            assert.deepEqual(selectSnapshotWriteClaims(plan).map(c => [c.mainsnak.property, c.id]), [
+                ['P12', undefined], ['P57', 'Q24$P57'], ['P68', undefined], ['P70', undefined],
+            ]);
+            assert.equal(plan.changes.find(c => c.property === 'P69')?.action, 'review');
+        }
+    });
+    it('retains existing software update permissions for free-form database versions', () => {
+        const P70 = [claim('P70', '14.0', 'string')];
+        const plan = prepareSnapshotWrite({ ...target, claims: { P70 } }, { P70: '15.2 (Debian 15.2-1)' });
+        assert.deepEqual(selectSnapshotWriteClaims(plan).map(c => [c.id, c.mainsnak.datavalue.value]), [
+            ['Q24$P70', '15.2 (Debian 15.2-1)'],
+        ]);
+    });
+    it('holds invalid observations independently and never fills unreported fields', () => {
+        for (const value of ['', '  ', 'unknown', '0.0', '1.0\nfoo', '<html>', 3]) {
+            const plan = prepareSnapshotWrite(target, { P57: value, P68: value, P69: value, P70: value });
+            assert.deepEqual(selectSnapshotWriteClaims(plan), []);
+        }
+        const plan = prepareSnapshotWrite(target, { P68: '8.3.1', P69: 'unknown' });
+        assert.deepEqual(selectSnapshotWriteClaims(plan).map(c => c.mainsnak.property), ['P68']);
     });
 });

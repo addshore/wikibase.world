@@ -13,7 +13,15 @@ type RawClaim = {
         datavalue: { type: 'string' | 'quantity' | 'wikibase-entityid'; value: string | { amount: string; unit: '1' } | { id: string; 'entity-type': 'item'; 'numeric-id': number } };
     };
 };
-const stringProperties = new Set(['P57', 'P68', 'P69', 'P70']);
+const softwareProperties = new Set(['P57', 'P68', 'P69', 'P70']);
+
+// Accept release suffixes (e.g. 1.45.0-wmf.1, 10.5.15-MariaDB-log)
+// but never persist blank strings, placeholders or arbitrary response text.
+function validSoftware(property: string, value: unknown): boolean {
+    if (typeof value !== 'string' || value.length > 255 || value !== value.trim()) return false;
+    if (property === 'P69') return /^(mysql|mariadb|postgres|sqlite|mssql|oracle)$/i.test(value);
+    return /^[1-9]\d*\.\d+[a-zA-Z0-9.+_~:-]*$/.test(value);
+}
 
 /** Build an atomic claim-only edit; never remove or clear any claim. */
 export function prepareSnapshotWrite(target: TargetWiki, observed: Observed): { changes: SnapshotChange[]; claims: RawClaim[] } {
@@ -31,7 +39,12 @@ export function prepareSnapshotWrite(target: TargetWiki, observed: Observed): { 
             }
             continue;
         }
-        const datatype = stringProperties.has(property) ? 'string' : 'quantity';
+        const datatype = softwareProperties.has(property) ? 'string' : 'quantity';
+        if (change.action === 'add' && datatype === 'string' && !validSoftware(property, value)) {
+            change.action = 'review';
+            change.reason = 'Unrecognised software value';
+            continue;
+        }
         if ((datatype === 'string' && typeof value !== 'string') ||
             (datatype === 'quantity' && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0))) {
             throw new Error('Unexpected observation datatype');
@@ -67,14 +80,15 @@ export function prepareSnapshotWrite(target: TargetWiki, observed: Observed): { 
     return { changes, claims };
 }
 
-/** Keep the snapshot's existing-claim-only policy for scalar values;
- * explicit positive P12 support is the sole append-only exception. */
+/** Only software and positively observed supported types can be added. */
 export function selectSnapshotWriteClaims(plan: ReturnType<typeof prepareSnapshotWrite>): RawClaim[] {
-    for (const change of plan.changes.filter(change => change.action === 'add' && change.property !== 'P12')) {
+    const canAdd = (property: string) => property === 'P12' || softwareProperties.has(property);
+    for (const change of plan.changes) {
+        if (change.action !== 'add' || canAdd(change.property)) continue;
         change.action = 'review';
-        change.reason = 'Existing claims only; missing statements need review';
+        change.reason = 'Existing counts only; missing statements need review';
     }
-    return plan.claims.filter(claim => claim.id || claim.mainsnak.property === 'P12');
+    return plan.claims.filter(claim => claim.id || canAdd(claim.mainsnak.property));
 }
 
 export async function verifySnapshotRevision(api: URL, target: TargetWiki, fetchImpl: typeof fetch = globalThis.fetch, sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)), retry429 = true): Promise<void> {
