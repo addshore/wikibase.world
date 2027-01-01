@@ -1,3 +1,4 @@
+import { canInferOnline } from '../online-inference.js';
 import WBEdit from 'wikibase-edit';
 import { getEntityClaims } from './wikibase-reader.js';
 import {
@@ -102,6 +103,7 @@ export function createWikibaseWriter({
             summary,
         }): Promise<void> {
             const claims = await getEntityClaims(instance, id, fetchImpl);
+            if (property === 'P13' && value === 'Q54' && !canInferOnline(claims)) return;
             const propertyClaims = claims[property] ?? [];
             const existing = propertyClaims.map(claim => {
                 if (!claim.id) throw new Error(`Wikibase returned a claim without a GUID for ${id}/${property}`);

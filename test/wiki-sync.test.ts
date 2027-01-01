@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { canInferOnline } from '../src/online-inference.js';
 import { describe, it } from 'node:test';
 import {
     extractMediaWikiVersion,
@@ -210,5 +211,30 @@ describe('wiki metadata sync planning', () => {
                 { mainsnak: { datavalue: { value: site } } },
             ],
         ), []);
+    });
+});
+
+
+describe('reachability is not write access', () => {
+    const site = 'https://example.org';
+    const claim = (value: unknown) => ({ mainsnak: { datavalue: { value } } });
+    const claims = { P1: [claim(site)] };
+
+    it('does not plan online for Miraheze even with missing availability', () => {
+        for (const wiki of [{ site: 'https://old.miraheze.org./' }, { site, hostItem: 'Q118' }]) {
+            assert.deepEqual(planWikiClaimSyncs({ ...wiki, item: 'Q1' }, '1.45'), [
+                { property: 'P57', value: '1.45', policy: 'single' },
+            ]);
+        }
+    });
+
+    it('the shared write guard protects custom domains, old statuses and fresh changes', () => {
+        assert.ok(canInferOnline(claims));
+        assert.ok(!canInferOnline({}));
+        assert.ok(!canInferOnline({ P1: [claim('https://archive.miraheze.org')] }));
+        assert.ok(!canInferOnline({ ...claims, P2: [claim({ id: 'Q118' })] }));
+        const closed = claim({ id: 'Q1345' });
+        assert.ok(!canInferOnline({ ...claims, P13: [closed] }));
+        assert.ok(!canInferOnline({ ...claims, P13: [closed, claim({ id: 'Q54' })] }));
     });
 });

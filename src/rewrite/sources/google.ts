@@ -29,7 +29,7 @@ const ignoredDomains = [
     'learningwikibase.com', 'translatewiki.net', 'addshore.com', 'cisa.gov',
     'tiktok.com', 'sony.jp', 'books.jq', 'quora.com', 'mail-archive.com',
     'mitre.org', 'linkedin.com', 'medium.com', 'wikimedia.de', 'readthedocs.io',
-    'amazonaws.com', 'youtube.com', 'wikibase.cloud',
+    'amazonaws.com', 'youtube.com', 'wikibase.cloud', 'miraheze.org',
 ];
 
 function buildQuery(): string {
@@ -60,7 +60,7 @@ export function createGoogleSearchSource({ apiKey, search }: GoogleSourceOptions
             for (const result of response.organic_results) {
                 if (!result.link) continue;
                 try {
-                    const domain = new URL(result.link).hostname.toLowerCase();
+                    const domain = new URL(result.link).hostname.toLowerCase().replace(/\.$/, '');
                     if (!ignoredDomains.some(ignored =>
                         domain === ignored || domain.endsWith(`.${ignored}`),
                     )) {

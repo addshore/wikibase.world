@@ -14,6 +14,7 @@ describe('Google search source adapter', () => {
                         { link: 'https://catalog.example/wiki/Special:NewItem' },
                         { link: 'https://sub.catalog.example/wiki/Special:NewItem' },
                         { link: 'https://wikibase.cloud/wiki/Special:NewItem' },
+                        { link: 'https://archive.miraheze.org./wiki/Special:NewItem' },
                         { link: 'not a URL' },
                     ],
                 };

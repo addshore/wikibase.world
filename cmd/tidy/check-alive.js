@@ -118,7 +118,7 @@ async function processWiki(wiki) {
                 console.log(`   ✅ ${wiki.site}: alive (no MW version found)`);
             }
             
-            // Ensure activity status is active
+            // claimEnsure only fills missing availability outside known Miraheze sites.
             world.queueWork.claimEnsure(
                 queues.one,
                 { id: wiki.item, property: 'P13', value: 'Q54' },

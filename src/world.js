@@ -1,3 +1,4 @@
+import { canInferOnline } from './online-inference.js';
 import WBEdit from 'wikibase-edit'
 import { WBK } from 'wikibase-sdk'
 import { simplifySparqlResults, minimizeSimplifiedSparqlResults } from 'wikibase-sdk'
@@ -281,6 +282,8 @@ world.queueWork.claimEnsure = async (queue, data, requestConfig) => {
             return
         }
         const { entities } = json
+        if (data.property === 'P13' && data.value === 'Q54' &&
+            !canInferOnline(entities[data.id]?.claims)) return
         // Work with the raw claims so we can remove specific GUIDs rather than bluntly removing by value
         const rawClaims = entities[data.id].claims && entities[data.id].claims[data.property] ? entities[data.id].claims[data.property] : []
 
