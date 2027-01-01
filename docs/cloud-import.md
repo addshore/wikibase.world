@@ -13,7 +13,7 @@ npm run import:cloud -- --filter=example.wikibase.cloud
 ```
 
 Manual runs default to a read-only dry run against Wikibase World and verify
-at most 25 new candidates (blank limit means all).
+at most 350 new candidates (blank limit means all).
 
 Scheduled runs are at 12:17 UK local time (Europe/London) on alternate UK
 calendar dates starting 1 January 2027. GitHub triggers a lightweight daily
@@ -52,16 +52,26 @@ matching registry items in the JSONL artifact.
   modify a conflicting P54 or reactivate a historical installation.
 - **Absent:** an existing Cloud-linked installation that is not present in
   the complete public listing, except those already marked permanently
-  offline. The listing cannot distinguish deletion from a private, disabled,
-  migrated or hidden site. Report only; never set P13=Q57 automatically.
+  offline. The listing is not evidence of deletion for custom domains, unclear identity or historical hosting. For an exact default Cloud origin, both the numeric ID and domain missing from two complete listings is treated as deletion under the Cloud policy.
   Existing absence rows are separated in the artifact and Actions summary by
   recommended follow-up:
   - **cloud-domain-check:** uniquely identified current active Cloud wiki on
     an exact single-label `*.wikibase.cloud` hostname. For HTTPS root URLs,
     if both the unique hostname and numeric ID are absent, report a
-    review-only `proposedAvailability` of P13 (availability status) →
+    `proposedAvailability` of P13 (availability status) →
     Q57 (offline permanently). The report retains the listing URL and
-    timestamps; even write mode never applies this proposal.
+    timestamps. The write run repeats the complete provider listing and registry
+    check before applying proposals; it requires consistent identity and holds
+    status writes if the inventory shrinks/grows by >5%, has <100 records, or
+    >10% of known active default sites are proposed for deletion.
+    Existing historical URL/host/type claims remain blockers when found in
+    the listing, while the unique best-ranked current identity determines
+    eligibility. A custom current URL or host is held.
+    Each status edit uses the fresh entity revision, adds/promotes Q57 at
+    preferred rank, preserves previous statements and evidence, adds the
+    provider listing URL and observation date (not a deletion date), and
+    verifies the saved revision and claim delta. Any uncertain attempt stops
+    the run; the new-site limit never truncates absence proposals.
   - **custom-domain-check:** equally unambiguous current Cloud identity on
     a custom/non-default hostname; independent URL and installation
     verification is needed.
@@ -75,7 +85,7 @@ matching registry items in the JSONL artifact.
   The importer does not probe existing sites in any category.
 - **Deferred:** a new candidate outside the verification limit.
 
-Only write mode creates verified new items; it is enabled automatically for
+Only write mode creates verified new items or applies confirmed default-domain status updates; it is enabled automatically for
 scheduled runs or explicitly via the manual checkbox. It requires
 Wikibase World Addbot credentials (`TARGET_WIKIBASE_USERNAME`,
 `TARGET_WIKIBASE_PASSWORD`), provided by workflow secrets. Before creation,
@@ -93,8 +103,8 @@ exceeds the remaining budget stops the run, never retries early. Each
 attempt retains its own timeout. Cloud registry enumeration uses this same
 429-only retry policy instead of the snapshot helper's nested retries.
 Other non-429 errors stop the read; retries and final failures are logged.
-The writer is not passed this transport. No existing
-statements are edited, no deletion or merging, and no automated existing-site status changes are enabled.
+The writer is not passed this transport. Apart from the guarded default-domain
+availability updates above, no existing statements are edited, deleted or merged.
 
 For lifecycle decisions, inspect the evidence in the report and separately
 confirm the identity and state of an installation. Do not use the retired

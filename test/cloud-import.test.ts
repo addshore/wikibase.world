@@ -281,6 +281,6 @@ describe('Cloud absence proposals (never writes)', () => {
         assert.equal(suggested.length, 1);
         assert.equal(suggested[0].registry[0].item, 'Q1');
         assert.equal(suggested[0].action, 'absent');
-        assert.deepEqual(suggested[0].proposedAvailability, { property: 'P13', value: 'Q57', reviewOnly: true });
+        assert.deepEqual(suggested[0].proposedAvailability, { property: 'P13', value: 'Q57', requiresFreshConfirmation: true });
     });
 });

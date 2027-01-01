@@ -7,7 +7,7 @@ const UA = 'WikibaseWorld-Addbot-Cloud/1.0 (https://github.com/addshore/wikibase
 type Claim = { rank?: string; mainsnak?: { snaktype?: string; datatype?: string; datavalue?: { type?: string; value?: unknown } } };
 type Claims = Record<string, Claim[]>;
 type RankedIdentity = { site?: string; host?: string; providerId?: string; availability?: string };
-type RegistryRow = { item: string; ranked: RankedIdentity; hosts: string[]; ids: string[]; sites: string[]; status: string[]; currentStatus?: string; types: string[]; ambiguous: boolean };
+type RegistryRow = { item: string; ranked: RankedIdentity; hosts: string[]; ids: string[]; sites: string[]; status: string[]; currentStatus?: string; types: string[]; ambiguous: boolean; rankedAbsenceEligible?: true };
 
 function claimTexts(claims: Claim[] = []): string[] {
     return claims.map(c => {
@@ -42,8 +42,7 @@ function selectCurrentStatus(claims: Claim[] = []): { current?: string; ambiguou
 }
 
 
-// Best-rank observations are useful only for classifying already historical
-// installations in the absence report. They never relax the stricter
+// Best-rank observations govern current identity for absence reports. They never relax the stricter
 // identity checks used for matching or creating items.
 function rankedValue(claims: Claim[] = [], item = false): string | undefined {
     const preferred = claims.filter(c => c.rank === 'preferred');
@@ -76,7 +75,21 @@ export function registryRow(item: string, claims: Claims): RegistryRow {
         providerId: rankedValue(claims.P54),
         availability: rankedValue(claims.P13, true),
     };
-    return { item, ranked, sites, ids, hosts, status, ...(selectedStatus.current && { currentStatus: selectedStatus.current }), types, ambiguous };
+    // Absence classification alone may use best-ranked current identity
+    // alongside historical values. All values still block matching/creation.
+    const historicalIdentityValid = ['P1', 'P2', 'P3'].every(p =>
+        (claims[p] ?? []).every(c => ['normal', 'preferred', 'deprecated'].includes(c.rank ?? '') &&
+            c.mainsnak?.snaktype === 'value')) &&
+        sites.every(site => {
+            try { normalizeHostname(site); return !new URL(site).port; } catch { return false; }
+        }) && [...hosts, ...types].every(id => /^Q[1-9]\d*$/.test(id));
+    const rankedAbsenceEligible = ambiguous && !selectedStatus.ambiguous && historicalIdentityValid &&
+        !!ranked.site && ranked.host === 'Q8' && rankedValue(claims.P3, true) === 'Q10' &&
+        claims.P54?.length === 1 && ids.length === 1 && !!ranked.providerId &&
+        ['normal', 'preferred'].includes(claims.P54[0].rank ?? '') &&
+        claims.P54[0].mainsnak?.snaktype === 'value';
+    return { item, ranked, sites, ids, hosts, status, ...(selectedStatus.current && { currentStatus: selectedStatus.current }), types, ambiguous,
+        ...(rankedAbsenceEligible && { rankedAbsenceEligible: true }) };
 }
 
 export type RegistryReadPhase = 'initial' | 'pre-write-recheck';
@@ -127,7 +140,7 @@ export async function loadCloudRegistry(
         const batch = ids.slice(offset, offset + 50);
         const context = `${prefix} batch ${offset / 50 + 1}/${Math.ceil(ids.length / 50)} (IDs: ${batch.join(', ')}):`;
         const url = new URL(api);
-        url.search = new URLSearchParams({ action: 'wbgetentities', ids: batch.join('|'), props: 'claims', format: 'json', formatversion: '2' }).toString();
+        url.search = new URLSearchParams({ action: 'wbgetentities', ids: batch.join('|'), props: 'claims', redirects: 'no', format: 'json', formatversion: '2' }).toString();
         let response: Response;
         try {
             response = await fetchImpl(url, { signal: AbortSignal.timeout(30_000), headers: { 'User-Agent': UA } });
@@ -139,13 +152,13 @@ export async function loadCloudRegistry(
         if (response.url && new URL(response.url).origin !== api.origin) {
             throw new Error(`${context} Could not read registry batch (${details}; unexpected response origin)`);
         }
-        let payload: { error?: unknown; entities?: Record<string, { id?: string; claims?: Claims }> };
+        let payload: { error?: unknown; warnings?: unknown; continue?: unknown; entities?: Record<string, { id?: string; claims?: Claims }> };
         try {
             payload = await response.json() as typeof payload;
         } catch {
             throw new Error(`${context} Incomplete registry batch (${details}; invalid JSON)`);
         }
-        if (!payload || payload.error || !payload.entities) {
+        if (!payload || payload.error || payload.warnings || payload.continue || !payload.entities) {
             throw new Error(`${context} Incomplete registry batch (${details}; ${payload?.error ? 'API error' : 'missing entities'})`);
         }
         for (const item of batch) {
@@ -166,14 +179,14 @@ export type CloudPlan = {
     action: 'existing' | 'new' | 'review' | 'absent';
     reason: string;
     absenceCategory?: AbsenceCategory;
-    proposedAvailability?: { property: 'P13'; value: 'Q57'; reviewOnly: true };
+    proposedAvailability?: { property: 'P13'; value: 'Q57'; requiresFreshConfirmation: true };
     site?: string;
     providerId?: string;
     registry: RegistryRow[];
     candidate?: WikiCandidate;
 };
 
-/** Determine which absent rows warrant a further check, never an edit. */
+/** Determine which absent rows qualify for guarded confirmation. */
 function assessAbsence(
     row: RegistryRow,
     domains: Map<string, RegistryRow[]>,
@@ -186,10 +199,10 @@ function assessAbsence(
     if (ranked.availability === 'Q57') {
         return { absenceCategory: 'not-current', detail: 'Current ranked availability is already permanently offline' };
     }
-    if (row.ambiguous || row.hosts.length !== 1 || row.hosts[0] !== 'Q8' ||
-        row.types.length !== 1 || row.types[0] !== 'Q10' || row.currentStatus !== 'Q54' ||
-        row.ids.length !== 1 || !ranked.providerId || !/^[1-9]\d*$/.test(ranked.providerId) ||
-        row.sites.length !== 1 || !ranked.site) {
+    const strictIdentity = !row.ambiguous && row.hosts.length === 1 && row.hosts[0] === 'Q8' &&
+        row.types.length === 1 && row.types[0] === 'Q10' && row.sites.length === 1;
+    if ((!strictIdentity && !row.rankedAbsenceEligible) || row.currentStatus !== 'Q54' ||
+        row.ids.length !== 1 || !ranked.providerId || !/^[1-9]\d*$/.test(ranked.providerId) || !ranked.site) {
         return { absenceCategory: 'ambiguous', detail: 'Current Cloud identity or active status is not unambiguous; not a status-check candidate' };
     }
     const hostname = normalizeHostname(ranked.site);
@@ -199,7 +212,7 @@ function assessAbsence(
     // A default Cloud wiki uses one subdomain label, not an arbitrary string
     // containing wikibase.cloud (nor the provider's root domain).
     if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.wikibase\.cloud$/.test(hostname)) {
-        return { absenceCategory: 'cloud-domain-check', detail: 'Current default Cloud hostname; further direct availability check needed' };
+        return { absenceCategory: 'cloud-domain-check', detail: 'Current default Cloud hostname; repeat complete inventory before writing' };
     }
     return { absenceCategory: 'custom-domain-check', detail: 'Custom or non-default hostname; independent URL/installation verification needed' };
 }
@@ -261,9 +274,9 @@ export function planCloudImport(candidates: WikiCandidate[], rows: RegistryRow[]
             /^https:\/\/[a-z0-9-]+\.wikibase\.cloud\/?$/i.test(row.ranked.site!);
         results.push({
             action: 'absent', absenceCategory,
-            ...(deletion && { proposedAvailability: { property: 'P13', value: 'Q57', reviewOnly: true } as const }),
+            ...(deletion && { proposedAvailability: { property: 'P13', value: 'Q57', requiresFreshConfirmation: true } as const }),
             reason: deletion
-                ? 'Default Cloud domain and ID both absent; propose P13 (availability status) → Q57 (offline permanently), review only.'
+                ? 'Default Cloud domain and ID both absent; propose P13 (availability status) → Q57 (offline permanently), subject to fresh confirmation.'
                 : `Absent from public provider list; NOT proof of deletion, review only. ${detail}`,
             site: row.ranked.site, providerId: row.ranked.providerId, registry: [row],
         });
