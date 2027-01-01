@@ -1,6 +1,7 @@
+import { prepareSnapshotWrite } from '../src/snapshot-write.js';
 import { strict as assert } from 'node:assert';
 import { describe, it } from 'node:test';
-import { apiCandidates, loadTargets, parseSiteinfo, planSnapshot, scrapeSnapshot, targetFromEntity } from '../src/snapshot.js';
+import { RepositoryNotDetected, apiCandidates, loadTargets, parseSiteinfo, planSnapshot, scrapeSnapshot, targetFromEntity } from '../src/snapshot.js';
 const fixture = {
     general: { generator: 'MediaWiki 1.43.9', phpversion: '8.4.0', dbtype: 'mysql', dbversion: '10.11' },
     statistics: { edits: 250, users: 5, activeusers: 0, pages: 10 },
@@ -160,5 +161,76 @@ describe('supported entity types from explicit namespace content models', () => 
             { '120': { id: 120, defaultcontentmodel: 'wikibase-item' }, '122': null },
             { '-2': { id: -2, defaultcontentmodel: 'wikibase-item' } },
         ]) assert.equal(parseSiteinfo({ namespaces }).values.P12, undefined, JSON.stringify(namespaces));
+    });
+});
+
+describe('repository review', () => {
+    const api = 'https://wiki.example/api.php';
+    const query = {
+        ...fixture,
+        general: { ...fixture.general, server: 'https://wiki.example', scriptpath: '' },
+        namespaces: { '0': { id: 0 } },
+        extensions: [{ name: 'ParserFunctions' }],
+    };
+    const missing = { error: { code: 'badvalue', info: 'Unrecognized value for parameter "action": wbgetentities.' } };
+    it('reports only the explicit unknown action at the matching API', async () => {
+        const calls: URL[] = [];
+        await assert.rejects(scrapeSnapshot(api, async input => {
+            calls.push(new URL(String(input)));
+            return respond(calls.length === 1 ? { batchcomplete: true, query } : missing);
+        }), RepositoryNotDetected);
+        assert.equal(calls.length, 2);
+        assert.equal(calls[1].searchParams.get('action'), 'wbgetentities');
+    });
+    it('does not probe incomplete, conflicting or wrong-installation evidence', async () => {
+        for (const partial of [
+            { extensions: undefined }, { extensions: [{ name: 'WikibaseRepository' }] },
+            { namespaces: { '0': { id: 1 } } }, { namespaces: { '0': { id: 0, defaultcontentmodel: 'wikibase-lexeme' } } },
+            { general: { ...query.general, scriptpath: '/other' } },
+        ]) {
+            let calls = 0;
+            await assert.rejects(scrapeSnapshot(api, async () => {
+                calls++;
+                return respond({ batchcomplete: true, query: { ...query, ...partial } });
+            }), /No working Wikibase API/);
+            assert.equal(calls, 1);
+        }
+    });
+    it('does not classify blocked, malformed, transient or recognised actions as absent', async () => {
+        for (const probe of [respond(missing, 403), new Response('not JSON'), respond({ entities: {} }),
+            respond({ error: { code: 'badvalue', info: 'Invalid ID' } }), respond({ ...missing, warnings: {} }), null]) {
+            let calls = 0;
+            await assert.rejects(scrapeSnapshot(api, async () => {
+                if (++calls === 1) return respond({ batchcomplete: true, query });
+                if (!probe) throw new Error('Timeout');
+                return probe;
+            }), error => !(error instanceof RepositoryNotDetected));
+            assert.equal(calls, 2);
+        }
+    });
+    it('never requests or writes property count for Item-only sites with a Property alias', async () => {
+        const urls: URL[] = [];
+        const result = await scrapeSnapshot(api, async input => {
+            urls.push(new URL(String(input)));
+            return respond({ query: urls.length === 1 ? {
+                ...fixture, namespaces: { '120': fixture.namespaces['120'], '102': { id: 102, name: 'Attribut', defaultcontentmodel: 'wikitext' } },
+                namespacealiases: [{ id: 102, alias: 'Property' }],
+            } : { recentchanges: [{ title: 'Item:Q1' }] } });
+        });
+        assert.equal(urls.length, 2);
+        assert.equal(urls[1].searchParams.get('list'), 'recentchanges');
+        assert.deepEqual(result.values.P12, ['Q51']);
+        assert.equal(result.values.P58, undefined);
+        const plan = prepareSnapshotWrite(targetFromEntity('Q1', claims)!, result.values);
+        assert.equal(plan.claims.some(c => c.mainsnak.property === 'P58'), false);
+    });
+    it('only reports zero for a successful empty property enumeration', async () => {
+        const empty = { query: { allpages: [], recentchanges: [{ title: 'Item:Q1' }] } };
+        for (const [page, expected] of [[respond(empty), 0], [respond(empty, 403), undefined],
+            [respond({ ...empty, warnings: { allpages: {} } }), undefined]] as const) {
+            let calls = 0;
+            const result = await scrapeSnapshot(api, async () => ++calls === 1 ? respond({ query: fixture }) : page);
+            assert.equal(result.values.P58, expected);
+        }
     });
 });

@@ -21,10 +21,10 @@ type Claim = {
 type Claims = Record<string, Claim[]>;
 export interface TargetWiki { id: string; site: string; claims: Claims; lastrevid?: number }
 type Query = Record<string, string>;
-type ApiResponse = { error?: { info?: string }; query?: Record<string, unknown>; continue?: Query; entities?: Record<string, { id?: string; claims?: Claims; missing?: string; lastrevid?: number }> };
+type ApiResponse = { warnings?: unknown; batchcomplete?: boolean; error?: { code?: string; info?: string }; query?: Record<string, unknown>; continue?: Query; entities?: Record<string, { id?: string; claims?: Claims; missing?: string; lastrevid?: number }> };
 const UA = 'WikibaseWorld-Addbot-Snapshot/1.0 (https://github.com/addshore/wikibase.world)';
 
-async function request(api: URL, params: Query, fetchImpl: typeof fetch, retryTransient = true): Promise<ApiResponse> {
+async function getJson(api: URL, params: Query, fetchImpl: typeof fetch, retryTransient: boolean): Promise<ApiResponse> {
     const url = new URL(api);
     url.search = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', ...params }).toString();
     const get = () => fetchImpl(url, { signal: AbortSignal.timeout(25_000), headers: { 'User-Agent': UA } });
@@ -41,7 +41,11 @@ async function request(api: URL, params: Query, fetchImpl: typeof fetch, retryTr
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     if (response.url && new URL(response.url).hostname !== api.hostname) throw new Error('Redirected to a different host');
-    const data = await response.json() as ApiResponse;
+    return await response.json() as ApiResponse;
+}
+
+async function request(api: URL, params: Query, fetchImpl: typeof fetch, retryTransient = true): Promise<ApiResponse> {
+    const data = await getJson(api, params, fetchImpl, retryTransient);
     if (data.error) throw new Error(data.error.info || 'API error');
     return data;
 }
@@ -128,6 +132,32 @@ export function apiCandidates(site: string): URL[] {
     return [...candidates].map(p => new URL(p, base.origin));
 }
 
+/** A review signal, not a claim about whether or when Wikibase was removed. */
+export class RepositoryNotDetected extends Error {
+    constructor(readonly api: URL) {
+        super('MediaWiki online, Wikibase not detected: no repository namespaces or extension and wbgetentities unrecognised');
+    }
+}
+
+// Only a complete response identifying this installation warrants a second check.
+// A Property alias (e.g. Semantic MediaWiki) does not establish repository support.
+function needsRepositoryProbe(api: URL, data: ApiResponse): boolean {
+    const { general, namespaces, extensions, statistics } = data.query ?? {};
+    const site = record(general);
+    if (data.warnings || data.continue || data.batchcomplete !== true || count(record(statistics).pages) === undefined ||
+        typeof site.server !== 'string' || !/^(https?:)?\/\//.test(site.server) || new URL(site.server, api).origin !== api.origin ||
+        typeof site.scriptpath !== 'string' || site.scriptpath + '/api.php' !== api.pathname) return false;
+    const entries = Object.entries(record(namespaces));
+    return Object.hasOwn(record(namespaces), '0') && entries.every(([key, value]) => {
+        const { id, defaultcontentmodel: model } = record(value);
+        return Number.isSafeInteger(id) && String(id) === key &&
+            (model === undefined || (text(model) && !/^wikibase/i.test(String(model).trim())));
+    }) && Array.isArray(extensions) && extensions.length > 0 && extensions.every(ext => {
+        const name = text(record(ext).name);
+        return name && !/^wikibase(?:[ _-]*repo(?:sitory)?)?$/i.test(name.trim());
+    });
+}
+
 /** Collect siteinfo values and supported types, then property count and newest creation ID. */
 export async function scrapeSnapshot(site: string, fetchImpl: typeof fetch = globalThis.fetch): Promise<{ api: string; values: Snapshot; warnings: string[]; requests: number; elapsedMs: number }> {
     const started = Date.now();
@@ -136,18 +166,31 @@ export async function scrapeSnapshot(site: string, fetchImpl: typeof fetch = glo
     let api: URL | undefined;
     let parsed: ReturnType<typeof parseSiteinfo> | undefined;
     const failures: string[] = [];
+    const probes: URL[] = [];
     for (const candidate of apiCandidates(site)) {
         try {
-            const data = await request(candidate, { meta: 'siteinfo', siprop: 'general|statistics|namespaces' }, countedFetch);
+            const data = await request(candidate, { meta: 'siteinfo', siprop: 'general|statistics|namespaces|extensions' }, countedFetch);
             const found = parseSiteinfo(data.query ?? {});
             // A generic MediaWiki may be served from the same hostname. Require a Wikibase namespace.
-            if (found.itemNamespace === undefined && found.propertyNamespace === undefined) throw new Error('No Wikibase namespaces');
+            if (found.itemNamespace === undefined && found.propertyNamespace === undefined) {
+                if (found.values.P57 && needsRepositoryProbe(candidate, data)) probes.push(candidate);
+                throw new Error('No Wikibase namespaces');
+            }
             if (!found.values.P57) throw new Error('No MediaWiki version');
             api = candidate;
             parsed = found;
             break;
         } catch (error) {
             failures.push(`${candidate.pathname}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    // Prefer a working repository at another candidate path. Never probe ambiguous installations.
+    if (!api && probes.length === 1) {
+        const probe = await getJson(probes[0], { action: 'wbgetentities', ids: 'Q1', props: 'info', uselang: 'en' },
+            (url, init) => countedFetch(url, { ...init, redirect: 'error' }), false);
+        if (probe.error?.code === 'badvalue' && probe.error.info === 'Unrecognized value for parameter "action": wbgetentities.' &&
+            Object.keys(probe).every(key => key === 'error' || key === 'servedby')) {
+            throw new RepositoryNotDetected(probes[0]);
         }
     }
     if (!api || !parsed) throw new Error(`No working Wikibase API (${failures.join('; ')})`);
@@ -176,7 +219,7 @@ export async function scrapeSnapshot(site: string, fetchImpl: typeof fetch = glo
             let total = 0;
             const seen = new Set<string>();
             while (true) {
-                if (!Array.isArray(page.query?.allpages)) { warnings.push('Property count unavailable'); break; }
+                if (page.warnings || !Array.isArray(page.query?.allpages)) { warnings.push('Property count unavailable'); break; }
                 total += page.query.allpages.length;
                 const next = page.continue?.apcontinue;
                 if (total > 50_000) { warnings.push('Property count exceeds safety cap; omitted'); break; }
@@ -229,7 +272,7 @@ export async function discoverItemIds(
     let continuation: Query = {};
     do {
         const page = await request(api, { list: 'allpages', apnamespace: String(namespace), aplimit: 'max', apfilterredir: 'nonredirects', ...continuation }, fetchImpl, retryTransient);
-        if (!Array.isArray(page.query?.allpages)) throw new Error('Incomplete registry enumeration');
+        if (page.warnings || !Array.isArray(page.query?.allpages)) throw new Error('Incomplete registry enumeration');
         for (const entry of page.query.allpages) {
             const id = text(record(entry).title)?.match(/(?:^|:)(Q[1-9]\d*)$/)?.[1];
             if (id) ids.add(id);
