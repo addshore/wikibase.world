@@ -23,8 +23,8 @@ function recorded(w: Wiki): World {
 }
 
 test('no default writes or unrestricted inputs', () => {
-    assert.deepEqual(parseOptions([]), { limit: 25, filter: '', after: '', write: false });
-    for (const arg of ['--limit=0','--limit=101','--write=true','--after=','--filter= ', '--filter=foo\nbar'])
+    assert.deepEqual(parseOptions([]), { limit: undefined, filter: '', after: '', write: false });
+    for (const arg of ['--limit=0','--limit=9007199254740992','--limit=1e2','--limit= ','--write=true','--after=','--filter= ', '--filter=foo\nbar'])
         assert.throws(() => parseOptions([arg]));
     assert.throws(() => parseOptions(['--write','--write']));
 });
@@ -120,6 +120,8 @@ test('deletion report needs explicit provider evidence and matching inception; n
 });
 
 test('bounded verification, explicit create, fresh registry blocks a race, repeat is idempotent', async () => {
+    assert.equal(parseOptions(['--limit=101']).limit, 101);
+    assert.equal((await run([alpha,wiki('beta'),wiki('gamma')],[])).summary.checked, 3);
     const dry = await run([alpha,wiki('beta'),wiki('gamma')],[],['--limit=1','--after=alphawiki']);
     assert.deepEqual(dry.visited, [wiki('beta').url]);
     assert.equal(dry.summary.last, 'betawiki');

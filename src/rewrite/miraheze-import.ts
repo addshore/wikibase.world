@@ -6,17 +6,17 @@ import { configEvidence, confirmSource, directoryEvidence, eligible, readDirecto
     siteEvidence, verifySite, type Wiki } from './sources/miraheze.js';
 
 export function parseOptions(args: string[]) {
-    const options = { write: false, limit: 25, filter: '', after: '' };
+    const options = { write: false, limit: undefined as number | undefined, filter: '', after: '' };
     const seen = new Set<string>();
     for (const arg of args) {
         const key = arg.split('=')[0];
         if (seen.has(key)) throw Error('Repeated Miraheze option');
         seen.add(key);
         if (arg === '--write') options.write = true;
-        else if (/^--limit=[1-9]\d?$|^--limit=100$/.test(arg)) options.limit = Number(arg.slice(8));
+        else if (/^--limit=[1-9]\d*$/.test(arg) && Number.isSafeInteger(Number(arg.slice(8)))) options.limit = Number(arg.slice(8));
         else if (/^--filter=[a-z0-9._-]+$/i.test(arg)) options.filter = arg.slice(9).toLowerCase();
         else if (/^--after=[a-z0-9_-]+$/.test(arg)) options.after = arg.slice(8);
-        else throw Error('Expected --limit=1..100, --filter=hostname-substring, --after=dbname or --write');
+        else throw Error('Expected --limit=positive-integer, --filter=hostname-substring, --after=dbname or --write');
     }
     return options;
 }
@@ -144,7 +144,7 @@ export async function importMiraheze(options: ReturnType<typeof parseOptions>, d
                 ? 'review-no-repository' : action });
             continue;
         }
-        if (w.dbname.localeCompare(options.after, 'en') <= 0 || summary.checked >= options.limit) {
+        if (w.dbname.localeCompare(options.after, 'en') <= 0 || (options.limit !== undefined && summary.checked >= options.limit)) {
             deps.emit({ ...report, action: 'deferred' });
             continue;
         }

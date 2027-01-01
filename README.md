@@ -9,7 +9,7 @@ https://wikibase.world/wiki/Special:Contributions/Addbot
 | Workflow | Purpose | Schedule | Trigger |
 | --- | --- | --- | --- |
 | [Wikibase snapshots](docs/snapshot.md) | Software/statistics and supported entity types (manual dry-run by default) | Mondays 03:00 UK | Scheduled writes (all), manual (all or explicit IDs) |
-| [Wikibase Cloud import](docs/cloud-import.md) | Import verified new sites and mark confirmed missing default Cloud sites offline | Alternate dates from 1 Jan 2027, 12:17 UK | Scheduled writes (350 new candidates), manual |
+| [Wikibase Cloud import](docs/cloud-import.md) | Import verified new sites and mark confirmed missing default Cloud sites offline | Alternate dates from 1 Jan 2027, 12:17 UK | Scheduled writes (all eligible), manual with optional limit |
 | [Wikibase link discovery](docs/relationship-discovery.md) | Scan data/community links; dry run by default, optional allowlist for verified additions | None | Manual (1–25 sources) |
 | [Miraheze import](docs/miraheze-import.md) | Verify new repositories via WikiDiscover and ManageWiki; report status | None | Manual |
 | Rewrite Wiki Import | Discover/import Google or a URL list | None | Manual |
@@ -45,7 +45,7 @@ lookup remains in the existing implementation. The legacy workflow definitions
 were removed: Cloud and Google were disabled for inactivity, Tidy World was
 manually disabled, and the remaining legacy import workflows were manual-only.
 Their scripts remain for parity comparisons. `Rewrite Wiki Sync` and
-`Rewrite Wiki Import` are manual-only and default to a 25-item dry-run; they
+`Rewrite Wiki Import` are manual-only. Sync defaults to 25 random wikis. Import defaults to all returned candidates unless limited. Both start as dry runs and
 write only when their `write` input is checked. Rewrite Import supports Google and a user-provided URL list. No rewrite workflow is scheduled yet.
 Sync can run all updates or one focused action: software/version, wiki metrics,
 hosting metadata, wiki-to-wiki links, page metadata cleanup, or activity dates

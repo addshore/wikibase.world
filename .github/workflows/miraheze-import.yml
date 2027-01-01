@@ -8,9 +8,9 @@ on:
         type: string
         default: ''
       limit:
-        description: Maximum new sites to verify (1–100)
+        description: Maximum new sites to verify (positive integer; blank or all = all)
         type: string
-        default: '25'
+        default: 'all'
       after:
         description: Optional database name to resume after (see last in summary)
         type: string
@@ -55,7 +55,8 @@ jobs:
         run: |
           source .github/scripts/trim-inputs.sh
           trim_inputs MH_LIMIT MH_FILTER MH_AFTER
-          args=("--limit=${MH_LIMIT:-25}")
+          args=()
+          if [[ -n "$MH_LIMIT" && "$MH_LIMIT" != "all" ]]; then args+=("--limit=$MH_LIMIT"); fi
           if [[ -n "$MH_FILTER" ]]; then args+=("--filter=$MH_FILTER"); fi
           if [[ -n "$MH_AFTER" ]]; then args+=("--after=$MH_AFTER"); fi
           if [[ "$MH_WRITE" == "true" ]]; then args+=(--write); fi
