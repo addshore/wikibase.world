@@ -1,10 +1,14 @@
-name: Availability review (dry run only)
+name: Availability review (read-only)
 on:
+  schedule:
+    - cron: "23 5 * * 3" # Weekly online checks
+    - cron: "23 5 1 * *" # Monthly offline return checks
   workflow_dispatch:
     inputs:
       items:
-        description: 'Wikibase World QIDs, comma-separated (1–20). No edits.'
+        description: 'online, offline, or comma-separated World QIDs (1–20). No edits.'
         required: true
+        default: offline
         type: string
 
 permissions:
@@ -13,7 +17,7 @@ permissions:
 jobs:
   review:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,8 +28,10 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Review availability (no edits)
         env:
-          ITEMS: ${{ inputs.items }}
-        run: node --import tsx src/rewrite/cli/availability.ts "$ITEMS" | tee availability.json
+          ITEMS: ${{ github.event_name == 'schedule' && (github.event.schedule == '23 5 1 * *' && 'offline' || 'online') || inputs.items }}
+        run: |
+          set -o pipefail
+          node --import tsx src/rewrite/cli/availability.ts "$ITEMS" | tee availability.json
         shell: bash
       - uses: actions/upload-artifact@v4
         with:
