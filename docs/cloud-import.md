@@ -13,14 +13,13 @@ npm run import:cloud -- --filter=example.wikibase.cloud
 ```
 
 Manual runs default to a read-only dry run against Wikibase World and verify
-at most 350 new candidates (blank limit means all).
+all new candidates. Blank or `all` in the workflow means all; optionally set a positive integer limit to cap new-site verification. Confirmed absence/status updates are not capped by this limit.
 
 Scheduled runs are at 12:17 UK local time (Europe/London) on alternate UK
 calendar dates starting 1 January 2027. GitHub triggers a lightweight daily
 gate; it permits the importer only on eligible dates, including across
 month/year boundaries and daylight-saving changes. Scheduled runs explicitly
-enable Addbot write mode with a 350-candidate verification/import cap so a
-small set of unresponsive candidates cannot block newer candidates.
+enable Addbot write mode for all eligible candidates, subject to existing verification and safety gates.
 GitHub scheduled starts are best-effort. The actual import and snapshot jobs
 share a concurrency group: no two run together, and pending jobs are queued
 rather than replaced. Skipped gates and snapshot PR tests do not use that

@@ -179,7 +179,7 @@ test('write is explicit and uniquely bounded', () => {
         ['--limit=0'], ['--limit=1', '--pairs=Q1:2,Q2:3'], ['--pairs=Q1:0'], ['--write', '--write']]) {
         assert.throws(() => parseImportArgs(args));
     }
-    assert.deepEqual(parseImportArgs([]), { pairs: [], limit: 10, write: false });
+    assert.deepEqual(parseImportArgs([]), { pairs: [], limit: 'all', write: false });
     assert.deepEqual(parseImportArgs(['--limit=all','--write']), { pairs: [], limit: 'all', write: true });
     assert.equal(parseImportArgs(['--limit=900','--write']).limit, 900);
 });

@@ -11,15 +11,16 @@ export function parseImportArgs(args: string[]): ImportOptions {
     if (args.some(a => a !== '--write' && !a.startsWith('--pairs=') && !a.startsWith('--limit=')) ||
         new Set(args.map(a => a.split('=')[0])).size !== args.length) throw new MetadataReadError('Invalid Metadata import arguments');
     const raw = args.find(a => a.startsWith('--pairs='))?.slice(8) ?? '';
+    if (args.includes('--pairs=')) throw new MetadataReadError('Omit --pairs for automatic selection');
     const pairs = raw ? raw.split(',').map(p => {
         if (!/^Q[1-9]\d*:[1-9]\d*$/.test(p) || !Number.isSafeInteger(Number(p.split(':')[1]))) throw new MetadataReadError('Pairs must use Q123:456 format');
         const [item, id] = p.split(':');
         return { item, id };
     }) : [];
     const limitArg = args.find(a => a.startsWith('--limit='))?.slice(8);
-    const limit = limitArg === 'all' ? 'all' : Number(limitArg ?? '10');
+    const limit = limitArg === undefined || limitArg === 'all' ? 'all' : Number(limitArg);
     const write = args.includes('--write');
-    if ((limit !== 'all' && (!Number.isSafeInteger(limit) || limit < 1 || pairs.length > limit)) ||
+    if ((limit !== 'all' && (!/^[1-9]\d*$/.test(limitArg!) || !Number.isSafeInteger(limit) || pairs.length > limit)) ||
         (write && !pairs.length && limitArg === undefined) || new Set(pairs.map(p => p.item)).size !== pairs.length ||
         new Set(pairs.map(p => p.id)).size !== pairs.length) throw new MetadataReadError('Use unique reviewed pairs or an explicit positive limit (or all) for automatic writes');
     return { pairs, limit, write };

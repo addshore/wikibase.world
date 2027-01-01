@@ -12,9 +12,9 @@ on:
           - google
           - url-list
       limit:
-        description: Maximum candidates to process (leave empty for all)
+        description: Maximum candidates to process (positive integer; blank or all = all returned candidates)
         required: false
-        default: '25'
+        default: 'all'
         type: string
       filter:
         description: Optional site URL substring filter
@@ -77,7 +77,7 @@ jobs:
           source .github/scripts/trim-inputs.sh
           trim_inputs IMPORT_LIMIT IMPORT_FILTER IMPORT_HOST
           args=()
-          if [[ -n "$IMPORT_LIMIT" ]]; then
+          if [[ -n "$IMPORT_LIMIT" && "$IMPORT_LIMIT" != "all" ]]; then
             args+=("--limit=$IMPORT_LIMIT")
           fi
           if [[ -n "$IMPORT_FILTER" ]]; then

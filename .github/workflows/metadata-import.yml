@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        description: Maximum candidates to verify (positive integer or all)
-        required: true
+        description: Maximum candidates to verify (positive integer; blank or all = all)
+        required: false
         default: 'all'
         type: string
       pairs:
@@ -54,7 +54,7 @@ jobs:
           set -o pipefail
           source .github/scripts/trim-inputs.sh
           trim_inputs METADATA_LIMIT METADATA_PAIRS
-          args=("--limit=$METADATA_LIMIT")
+          args=("--limit=${METADATA_LIMIT:-all}")
           if [[ -n "$METADATA_PAIRS" ]]; then args+=("--pairs=$METADATA_PAIRS"); fi
           if [[ "$METADATA_WRITE" == "true" ]]; then args+=(--write); fi
           node --import tsx src/rewrite/cli/import-metadata.ts "${args[@]}" | tee metadata-import.jsonl

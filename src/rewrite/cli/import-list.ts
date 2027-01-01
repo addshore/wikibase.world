@@ -10,7 +10,8 @@ async function main(): Promise<void> {
     if (inputFiles.length > 1) throw new Error('Pass at most one --file option');
 
     const hostItem = args.find(argument => argument.startsWith('--host='))?.slice('--host='.length);
-    if (hostItem && !/^Q\d+$/.test(hostItem)) throw new Error('--host must be an item ID such as Q8');
+    if (args.filter(a => a.startsWith('--host=')).length > 1) throw Error('Pass at most one --host option');
+    if (hostItem !== undefined && !/^Q\d+$/.test(hostItem)) throw new Error('--host must be an item ID such as Q8');
 
     const acceptedFlags = args.filter(argument =>
         argument === '--write' ||

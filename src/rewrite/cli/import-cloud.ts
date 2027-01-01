@@ -10,8 +10,10 @@ async function main(args = process.argv.slice(2)) {
     const filter = args.find(a => a.startsWith('--filter='))?.slice('--filter='.length).toLowerCase();
     const limitArg = args.find(a => a.startsWith('--limit='))?.slice('--limit='.length);
     const limit = limitArg === undefined ? undefined : Number(limitArg);
-    if (args.some(a => a !== '--write' && !a.startsWith('--filter=') && !a.startsWith('--limit=')) ||
-        (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1))) {
+    if (new Set(args.map(a => a.split('=')[0])).size !== args.length ||
+        args.some(a => a !== '--write' && !a.startsWith('--filter=') && !a.startsWith('--limit=')) ||
+        (filter !== undefined && (!filter.trim() || /[\r\n]/.test(filter))) ||
+        (limitArg !== undefined && (!/^[1-9]\d*$/.test(limitArg) || !Number.isSafeInteger(limit)))) {
         throw new Error('Usage: npm run import:cloud -- [--filter=example] [--limit=350] [--write]');
     }
     const instance = process.env.TARGET_WIKIBASE_URL ?? 'https://wikibase.world';

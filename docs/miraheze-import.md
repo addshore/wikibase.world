@@ -10,7 +10,7 @@ paste-based importer; Google and URL lists remain in Rewrite Wiki Import.
 
 - Filter is an optional case-insensitive hostname substring. The directory
   and Wikibase World registry are always read in full for collision checks.
-- Limit is 1–100 new candidates to verify, default 25. It is **not** the
+- Limit is an optional positive integer cap on new candidates to verify; default is all (blank or `all` in the workflow). It is **not** the
   number of directory entries or configuration records to read. Resume
   after the summary's last database name in English sort order. An
   unverified site consumes a slot. Retry it directly with a hostname

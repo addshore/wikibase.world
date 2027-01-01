@@ -11,7 +11,7 @@ function getOption(args: string[], prefix: string): string | undefined {
 function parseLimit(value: string | undefined): number | undefined {
     if (value === undefined) return undefined;
     const limit = Number(value);
-    if (!Number.isSafeInteger(limit) || limit < 1) {
+    if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(limit)) {
         throw new Error('--limit must be a positive integer');
     }
     return limit;
@@ -28,6 +28,8 @@ export async function runImportCli(
 
     const write = args.includes('--write');
     const filter = getOption(args, '--filter=')?.toLowerCase();
+    if (new Set(args.map(a => a.split('=')[0])).size !== args.length) throw Error('Repeated import option');
+    if (filter !== undefined && (!filter.trim() || /[\r\n]/.test(filter))) throw Error('--filter must be a nonblank single line');
     const limit = parseLimit(getOption(args, '--limit='));
     const instance = process.env.TARGET_WIKIBASE_URL ?? 'http://localhost:8080';
     const localTarget = ['localhost', '127.0.0.1', '::1'].includes(new URL(instance).hostname);
