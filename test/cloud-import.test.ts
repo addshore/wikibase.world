@@ -263,3 +263,24 @@ describe('standalone cloud planner', () => {
         await assert.rejects(loadCloudRegistry(new URL('https://example.test/w/api.php'), mockedFetch), /Incomplete registry entity Q1/);
     });
 });
+
+describe('Cloud absence proposals (never writes)', () => {
+    it('requires both keys absent and a unique current default HTTPS origin', () => {
+        const provider = [candidate('https://here.wikibase.cloud', '100')];
+        const plan = planCloudImport(provider, [
+            row('Q1', 'https://gone.wikibase.cloud', '1'),
+            row('Q2', 'https://here.wikibase.cloud', '2'),
+            row('Q3', 'https://moved.wikibase.cloud', '100'),
+            row('Q4', 'https://gone.example', '4'),
+            row('Q5', 'https://path.wikibase.cloud/wiki/Main_Page', '5'),
+            row('Q6', 'https://old.wikibase.cloud', '6', 'Q57'),
+            row('Q7', 'https://dupe.wikibase.cloud', '7'),
+            row('Q8', 'https://dupe.wikibase.cloud', '8'),
+        ]);
+        const suggested = plan.filter(r => r.proposedAvailability);
+        assert.equal(suggested.length, 1);
+        assert.equal(suggested[0].registry[0].item, 'Q1');
+        assert.equal(suggested[0].action, 'absent');
+        assert.deepEqual(suggested[0].proposedAvailability, { property: 'P13', value: 'Q57', reviewOnly: true });
+    });
+});
