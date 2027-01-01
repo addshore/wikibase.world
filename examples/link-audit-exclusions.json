@@ -1,0 +1,7 @@
+[
+  {
+    "type": "community",
+    "target": "Q1",
+    "reason": "Example: omit community relationships toward Wikidata, while retaining data relationship candidates"
+  }
+]

@@ -1,0 +1,69 @@
+name: Miraheze import
+
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: Optional hostname substring (default all)
+        type: string
+        default: ''
+      limit:
+        description: Maximum new sites to verify (1–100)
+        type: string
+        default: '25'
+      after:
+        description: Optional database name to resume after (see last in summary)
+        type: string
+        default: ''
+      write:
+        description: Write edits (create verified new sites only). Unchecked = dry run, no edits.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  miraheze-import:
+    if: github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: wikibase-world-bot-operations
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: |
+          npm run typecheck
+          node --import tsx --test test/miraheze*.test.ts
+      - name: Reconcile Miraheze sites
+        env:
+          MH_FILTER: ${{ inputs.filter }}
+          MH_LIMIT: ${{ inputs.limit }}
+          MH_AFTER: ${{ inputs.after }}
+          MH_WRITE: ${{ inputs.write }}
+          TARGET_WIKIBASE_USERNAME: ${{ inputs.write && secrets.WORLD_USERNAME || '' }}
+          TARGET_WIKIBASE_PASSWORD: ${{ inputs.write && secrets.WORLD_PASSWORD || '' }}
+        run: |
+          source .github/scripts/trim-inputs.sh
+          trim_inputs MH_LIMIT MH_FILTER MH_AFTER
+          args=("--limit=${MH_LIMIT:-25}")
+          if [[ -n "$MH_FILTER" ]]; then args+=("--filter=$MH_FILTER"); fi
+          if [[ -n "$MH_AFTER" ]]; then args+=("--after=$MH_AFTER"); fi
+          if [[ "$MH_WRITE" == "true" ]]; then args+=(--write); fi
+          npm run --silent import:miraheze -- "${args[@]}" > miraheze-import.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: miraheze-import
+          path: miraheze-import.jsonl
+          retention-days: 14
+          if-no-files-found: ignore

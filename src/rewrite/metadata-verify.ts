@@ -35,12 +35,12 @@ export function sameMainPageUrl(a: string, b: unknown): boolean {
 }
 
 export class MetadataSiteRateLimit extends Error {
-    constructor(readonly delayMs: number) { super('Siteinfo HTTP 429'); }
+    constructor(readonly delayMs: number, readonly retryAfterMs = delayMs) { super('Siteinfo HTTP 429'); }
 }
 function retryAfter(response: Response) {
     const h = response.headers.get('Retry-After');
     const delay = h === null ? 0 : /^\d+$/.test(h) ? Number(h) * 1000 : Date.parse(h) - Date.now();
-    return Math.max(15_000, delay || 0);
+    return Math.max(0, delay || 0);
 }
 
 /** A canonical Cloud API, fetched once through the hardened public transport.
@@ -53,7 +53,10 @@ export async function verifyMetadataCandidate(site: string, get: typeof fetch = 
         root.pathname !== '/' || root.search || root.hash || root.username || root.password || root.port) throw Error('Invalid Cloud candidate URL');
     const checked = await verifyCloudCandidate({ site, source: 'Wikibase Metadata' }, async (url, init) => {
         const response = await get(url, { ...init, redirect: 'error' });
-        if (response.status === 429) throw new MetadataSiteRateLimit(retryAfter(response));
+        if (response.status === 429) {
+            const delay = retryAfter(response);
+            throw new MetadataSiteRateLimit(Math.max(15_000, delay), delay);
+        }
         if (!response.ok) return response;
         const json = await response.clone().json();
         const general = json?.query?.general;

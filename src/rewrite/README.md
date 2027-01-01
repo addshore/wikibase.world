@@ -22,7 +22,7 @@ authoritative for on existing items.
 | --- | --- | --- |
 | `npm run import:cloud` | wikibase.cloud API | Dedicated [Cloud import](../../docs/cloud-import.md): creates verified new items; reports identity and activity conflicts, no existing-item edits |
 | `npm run import:google` | Google via SerpAPI | Creates new items |
-| `npm run import:miraheze` | Miraheze database list | Creates new items; updates P13 for existing sites |
+| `npm run import:miraheze` | WikiDiscover + ManageWiki | [Miraheze import](../../docs/miraheze-import.md): create verified new sites only, status review only |
 | `npm run import:list -- <url...>` | Explicit URL list | Creates new items; supports `--file=path` and `--host=Q…` |
 | `npm run sync:wikis` | Existing Wikibase items | Syncs P1/P5/P13/P55–P62/P67–P70/P73, English descriptions, malformed aliases, and host metadata |
 
@@ -35,7 +35,7 @@ filters or limiting verification; absence is review-only.
 Select existing wikis with `--filter`, `--domain`, `--item`, or `--random`;
 `--limit` caps the selected set. Domain matching includes subdomains, and an
 item ID must be an exact Q-ID. Activity sync never replaces an existing status.
-`Rewrite Wiki Import` runs Google, Miraheze, or URL-list discovery;
+`Rewrite Wiki Import` runs Google or URL-list discovery;
 `Rewrite Wiki Sync` processes existing items. Sync can run all updates or focus
 on software/version, metrics, hosting, links, page metadata cleanup, or activity
 dates/status. Both workflows are manual-only, limited to 25 items by default,

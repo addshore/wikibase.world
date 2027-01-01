@@ -6,11 +6,10 @@ on:
       source:
         description: Discovery source to run
         required: true
-        default: miraheze
+        default: url-list
         type: choice
         options:
           - google
-          - miraheze
           - url-list
       limit:
         description: Maximum candidates to process (leave empty for all)
@@ -75,6 +74,8 @@ jobs:
           IMPORT_HOST: ${{ inputs.host }}
           IMPORT_WRITE: ${{ inputs.write }}
         run: |
+          source .github/scripts/trim-inputs.sh
+          trim_inputs IMPORT_LIMIT IMPORT_FILTER IMPORT_HOST
           args=()
           if [[ -n "$IMPORT_LIMIT" ]]; then
             args+=("--limit=$IMPORT_LIMIT")
@@ -90,9 +91,6 @@ jobs:
             google)
               npm run import:google -- "${args[@]}"
               ;;
-            miraheze)
-              npm run import:miraheze -- "${args[@]}"
-              ;;
             url-list)
               if [[ -z "$IMPORT_URLS" ]]; then
                 echo "Provide at least one URL for the url-list source." >&2
@@ -103,6 +101,12 @@ jobs:
               fi
               url_count=0
               while IFS= read -r url; do
+                # Preserve one URL per line, including lists pasted with CRLF.
+                trim_edges url
+                if [[ "$url" == -* ]]; then
+                  echo "Expected a URL, not a command-line option." >&2
+                  exit 1
+                fi
                 if [[ -n "$url" ]]; then
                   args+=("$url")
                   url_count=$((url_count + 1))

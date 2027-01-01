@@ -52,6 +52,8 @@ jobs:
           TARGET_WIKIBASE_PASSWORD: ${{ (github.event_name == 'schedule' || inputs.write) && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
+          source .github/scripts/trim-inputs.sh
+          trim_inputs METADATA_LIMIT METADATA_PAIRS
           args=("--limit=$METADATA_LIMIT")
           if [[ -n "$METADATA_PAIRS" ]]; then args+=("--pairs=$METADATA_PAIRS"); fi
           if [[ "$METADATA_WRITE" == "true" ]]; then args+=(--write); fi
@@ -67,7 +69,15 @@ jobs:
           const checked = rows.filter(r => r.action === 'verified-link');
           const writePairs = checked.slice(0, 25).map(r => r.item + ':' + r.id).join(',');
           const text = Object.entries(counts).map(([action, count]) => '- ' + action + ': ' + count).join('\n');
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Wikibase Metadata import\n' + text +
+          const failed = rows.find(r => r.action === 'write-failed');
+          // Include only the explicitly bounded fields emitted by the runner.
+          const fields = ['stage', 'item', 'id', 'baseRevision', 'reportedRevision', 'observedRevision',
+            'requestAction', 'classification', 'httpStatus', 'libraryStatus', 'retryAfterSeconds',
+            'mediawikiCode', 'maxlagSeconds', 'networkCode', 'selected', 'checked', 'linked', 'held', 'unprocessed'];
+          const detail = failed ? fields.filter(k => failed[k] !== undefined).map(k => '- ' + k + ': `' + failed[k] + '`').join('\n') : '';
+          const diagnostic = failed ? '\n\n### Write halted (no subsequent writes)\n' + detail +
+            '\n\nInspect the affected item history and current P53 before rerunning. Only explicitly verified HTTP 429 recovery is retried.\n' : '';
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Wikibase Metadata import\n' + text + diagnostic +
             '\n\nFirst 25 verified pairs (full results in the artifact):\n\n`' + writePairs + '`\n\n' +
             'Unmatched sites and ambiguous links are report-only; no creation or deletion.\n');
           JS

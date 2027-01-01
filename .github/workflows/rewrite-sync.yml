@@ -84,6 +84,8 @@ jobs:
           SYNC_LIMIT: ${{ inputs.limit }}
           SYNC_WRITE: ${{ inputs.write }}
         run: |
+          source .github/scripts/trim-inputs.sh
+          trim_inputs SYNC_MATCH SYNC_ITEM SYNC_LIMIT
           args=()
           args+=("--action=$SYNC_ACTION")
           case "$SYNC_SELECTION" in

@@ -1,6 +1,8 @@
 import { planMetadataImport, knownIds, type Inputs } from './metadata-import.js';
 import { MetadataReadError } from './sources/metadata.js';
 import { sameMainPageUrl, validCloudMainPage, MetadataSiteRateLimit } from './metadata-verify.js';
+import { Metadata429Backoff } from './metadata-429-backoff.js';
+import { describeWriteError, MetadataWriteDiagnosticError } from './metadata-write-diagnostics.js';
 import type { World } from './sources/metadata-registry.js';
 
 export type Pair = { item: string; id: string };
@@ -33,6 +35,8 @@ interface Dependencies {
     current?: (pair: Pair, revision: number) => Promise<boolean>;
     write?: (pair: Pair, revision: number) => Promise<number>;
     confirm?: (pair: Pair, revision: number) => Promise<void>;
+    // Exact uncached target and Metadata ID fetch, used only for a throttled POST.
+    recheck429?: (pair: Pair) => Promise<{ world: World; metadata: MetadataResult['listed'][number] }>;
     emit: (row: Record<string, unknown>) => void;
     guard?: {
         begin(): Promise<void>;
@@ -70,7 +74,79 @@ function failureReason(error: unknown) {
 function safeMainPage(value: unknown): string | null {
     return typeof value === 'string' && sameMainPageUrl(value, value) ? value : null;
 }
-const runBudgetMs = 5.5 * 60 * 60 * 1000;
+export const runBudgetMs = 5.5 * 60 * 60 * 1000;
+const recoveryReserveMs = 120_000;
+const waitBudget = (now: number, started: number, delay: number) =>
+    Number.isFinite(delay) && delay >= 0 && now - started + delay + recoveryReserveMs < runBudgetMs;
+function exactP53(w: World, id: string) {
+    const claims = w.claims.P53;
+    return claims?.length === 1 && claims[0].rank === 'normal' &&
+        claims[0].mainsnak.snaktype === 'value' && claims[0].mainsnak.datatype === 'external-id' &&
+        claims[0].mainsnak.datavalue?.value === id;
+}
+/** Retry only siteinfo throttling during recovery, before refreshing
+ * the registry and exact target so cooldowns do not age the proof. */
+async function reverifyRateLimitedSite(deps: Dependencies, row: Plan, pair: Pair,
+    diagnostic: Record<string, string | number>, canWait: (ms: number) => boolean,
+    progress: (message: string) => void): Promise<string | undefined> {
+    const cooldown = new Metadata429Backoff();
+    for (let siteRetry = 0; ; siteRetry++) {
+        try { return await deps.verify(row.url!); }
+        catch (siteError) {
+            if (!(siteError instanceof MetadataSiteRateLimit) || !deps.backoff) throw siteError;
+            const siteDelay = cooldown.next(siteError.retryAfterMs);
+            if (siteDelay === undefined || !canWait(siteDelay)) {
+                throw new MetadataWriteDiagnosticError({ ...diagnostic, classification: 'site-rate-limit-exhausted-or-budget' });
+            }
+            deps.emit({ action: 'retry-site-rate-limited', ...pair, cooldownSeconds: siteDelay / 1000, attempt: siteRetry + 1 });
+            progress('Site check rate limited for ' + pair.item + ':' + pair.id + '; cooling down ' + siteDelay / 1000 + 's');
+            await deps.backoff!(siteDelay);
+            if (!canWait(0)) throw new MetadataWriteDiagnosticError({ classification: 'time-budget' });
+        }
+    }
+}
+
+/** A fresh proof permits exactly one next attempt or confirms an already
+ * present exact link. Any mismatch is an uncertain write, never a retry. */
+async function recoverRateLimitedLink(deps: Dependencies, row: Plan, pair: Pair,
+    diagnostic: Record<string, string | number>, currentWorld: World[], currentMetadata: MetadataResult,
+    cloud: Inputs['cloud'], confirmed: ReadonlyMap<string, number>, canWait: (ms: number) => boolean,
+    progress: (message: string) => void) {
+    const newPage = await reverifyRateLimitedSite(deps, row, pair, diagnostic, canWait, progress);
+    // Refresh global collision guards and explicitly
+    // reread the target, not just the change feed.
+    const update = await deps.guard!.refresh(currentWorld, confirmed);
+    const fresh = await deps.recheck429!(pair);
+    const world = [...update.world.filter(w => w.id !== pair.item), fresh.world];
+    const hasLink = exactP53(fresh.world, pair.id);
+    if (fresh.world.id !== pair.item || fresh.metadata.id !== pair.id ||
+        !Number.isSafeInteger(fresh.world.lastrevid) || fresh.world.lastrevid < row.revision! ||
+        (fresh.world.claims.P53?.length && !hasLink) ||
+        (!hasLink && fresh.world.lastrevid !== row.revision!) ||
+        (hasLink && fresh.world.lastrevid <= row.revision!)) {
+        throw new MetadataWriteDiagnosticError({ ...diagnostic, classification: 'retry-target-conflict' });
+    }
+    // If this link was saved despite the response,
+    // remove just its exact claim in a temporary
+    // model so the same collision/identity checks
+    // run before confirming it. Never edit that model.
+    const checkWorld = hasLink ? world.map(w => w.id === pair.item ?
+        { ...w, claims: { ...w.claims, P53: [] } } : w) : world;
+    const metadata = { ...currentMetadata,
+        listed: currentMetadata.listed.map(m => m.id === pair.id ? fresh.metadata : m),
+        extra: currentMetadata.extra.map(m => m.id === pair.id ? fresh.metadata : m) };
+    const replan = planMetadataImport({ world: checkWorld, cloud, metadata });
+    const matching = replan.results.find(r => r.id === row.id);
+    if (!samePlan({ ...row, revision: fresh.world.lastrevid }, matching)) {
+        throw new MetadataWriteDiagnosticError({ ...diagnostic, classification: 'retry-identity-conflict' });
+    }
+    if (!validCloudMainPage(newPage, row.url!) ||
+        !validCloudMainPage(fresh.world.claims.P49[0].mainsnak.datavalue?.value, row.url!)) {
+        throw new MetadataWriteDiagnosticError({ ...diagnostic, classification: 'retry-site-verification-failed' });
+    }
+    return { world, metadata, recoveredRevision: hasLink ? fresh.world.lastrevid : undefined };
+}
+
 export async function runMetadataImport(options: ImportOptions, deps: Dependencies) {
     const now = deps.now ?? Date.now;
     const started = now();
@@ -142,8 +218,18 @@ export async function runMetadataImport(options: ImportOptions, deps: Dependenci
         }
         await deps.pause?.();
         let page: string | undefined;
-        try { page = await deps.verify(row.url!); }
+        try {
+            page = options.write
+                ? await reverifyRateLimitedSite(deps, row, { item: row.item!, id: row.id }, {}, ms => waitBudget(now(), started, ms), progress)
+                : await deps.verify(row.url!);
+        }
         catch (error) {
+            if (options.write && error instanceof MetadataWriteDiagnosticError && error.diagnostic.classification === 'site-rate-limit-exhausted-or-budget') {
+                incomplete = 'site-rate-limit-exhausted-or-budget';
+                held++;
+                deps.emit({ ...row, action: 'review-verification-failed', reason: incomplete });
+                continue;
+            }
             const reason = failureReason(error);
             if (['timeout', 'dns-unavailable', 'verification-unavailable', 'api-unavailable-or-redirected', 'api-rate-limited'].includes(reason)) consecutiveUnavailable++;
             else consecutiveUnavailable = 0;
@@ -171,17 +257,79 @@ export async function runMetadataImport(options: ImportOptions, deps: Dependenci
             deps.emit({ ...row, action: 'verified-link', verifiedMainPage: page });
             if (options.write) {
                 const pair = { item: row.item!, id: row.id };
-                if (!await deps.current!(pair, row.revision!)) {
-                    held++;
-                    deps.emit({ ...pair, action: 'review-registry-changed', reason: 'target-revision-changed' });
-                } else {
-                    deps.emit({ action: 'attempting-link', ...pair, baseRevision: row.revision });
-                    const revision = await deps.write!(pair, row.revision!);
-                    deps.emit({ action: 'write-reported', ...pair, revision });
-                    await deps.confirm!(pair, revision);
-                    deps.emit({ action: 'linked', ...pair, revision });
-                    confirmed.set(pair.item, revision);
-                    linked++;
+                let stage = 'pre-write-revision-check';
+                let revision: number | undefined;
+                try {
+                    // Keep normal pacing in the existing per-site pause; no
+                    // persistent penalty after a throttle has cleared.
+                    if (!waitBudget(now(), started, 0)) throw new MetadataWriteDiagnosticError({ classification: 'time-budget' });
+                    if (!await deps.current!(pair, row.revision!)) {
+                        held++;
+                        deps.emit({ ...pair, action: 'review-registry-changed', reason: 'target-revision-changed' });
+                    } else {
+                        let recovered = false;
+                        const cooldown = new Metadata429Backoff();
+                        for (let retry = 0; ; retry++) {
+                            if (!waitBudget(now(), started, 0)) throw new MetadataWriteDiagnosticError({ classification: 'time-budget' });
+                            deps.emit({ action: 'attempting-link', ...pair, baseRevision: row.revision, attempt: retry + 1 });
+                            stage = 'write-request';
+                            try {
+                                revision = await deps.write!(pair, row.revision!);
+                                deps.emit({ action: 'write-reported', ...pair, revision });
+                                break;
+                            } catch (error) {
+                                const diagnostic = describeWriteError(error);
+                                // Distinguish observed HTTP 429 on wbeditentity
+                                // from synthetic library status and auth errors.
+                                if (diagnostic.httpStatus !== 429 || diagnostic.requestAction !== 'wbeditentity' ||
+                                    !deps.recheck429 || !deps.backoff) throw error;
+                                const delay = cooldown.next(typeof diagnostic.retryAfterSeconds === 'number' ? diagnostic.retryAfterSeconds * 1000 : 0);
+                                if (delay === undefined || !waitBudget(now(), started, delay)) throw new MetadataWriteDiagnosticError({
+                                    ...diagnostic, classification: 'write-rate-limit-exhausted-or-budget' });
+                                deps.emit({ action: 'write-rate-limited', ...pair, baseRevision: row.revision, attempt: retry + 1,
+                                    ...diagnostic, cooldownSeconds: delay / 1000 });
+                                progress('Write rate limited for ' + pair.item + ':' + pair.id + '; cooling down ' + delay / 1000 + 's before fresh identity checks');
+                                stage = 'write-rate-limit-recheck';
+                                await deps.backoff(delay);
+                                if (!waitBudget(now(), started, 0)) throw new MetadataWriteDiagnosticError({ classification: 'time-budget' });
+                                const recovery = await recoverRateLimitedLink(deps, row, pair, diagnostic,
+                                    currentWorld, currentMetadata, cloud, confirmed,
+                                    ms => waitBudget(now(), started, ms), progress);
+                                currentWorld = recovery.world;
+                                currentMetadata = recovery.metadata;
+                                byItem = new Map(currentWorld.map(w => [w.id, w]));
+                                eligible = new Map(planMetadataImport({ world: currentWorld, cloud, metadata: currentMetadata }).results.map(r => [r.id,r]));
+                                if (recovery.recoveredRevision !== undefined) {
+                                    revision = recovery.recoveredRevision;
+                                    recovered = true;
+                                    deps.emit({ action: 'write-recovered', ...pair, revision, reason: 'exact-link-found-after-429' });
+                                    break;
+                                }
+                                // Check again immediately before the next POST;
+                                // never send a second POST on an inconclusive read.
+                                if (!waitBudget(now(), started, 0) || !await deps.current!(pair, row.revision!)) {
+                                    throw new MetadataWriteDiagnosticError({ ...diagnostic, classification: 'retry-revision-conflict-or-time-budget' });
+                                }
+                            }
+                        }
+                        stage = 'readback-confirmation';
+                        await deps.confirm!(pair, revision!);
+                        deps.emit({ action: 'linked', ...pair, revision, ...(recovered && { recovered: true }) });
+                        confirmed.set(pair.item, revision!);
+                        linked++;
+                    }
+                } catch (error) {
+                    const diagnostic = describeWriteError(error);
+                    const nextStep = stage === 'pre-write-revision-check' ? 'No write attempted for this pair; inspect artifact and rerun' :
+                        'Write may have succeeded; inspect item history and current P53 before rerunning. No further writes attempted; automatic retry is restricted to proven safe HTTP 429 recovery.';
+                    const failure = { action: 'write-failed', ...pair, stage, baseRevision: row.revision,
+                        ...(revision !== undefined && { reportedRevision: revision }), ...diagnostic,
+                        selected: selected.length, checked, linked, held, unprocessed: selected.length - checked, nextStep };
+                    deps.emit(failure);
+                    progress('Metadata import stopped: ' + JSON.stringify(failure));
+                    deps.emit({ action: 'run-incomplete', reason: 'write-failed', selected: selected.length,
+                        checked, linked, held, unprocessed: selected.length - checked, elapsedMs: now() - started });
+                    throw new MetadataReadError('Metadata import incomplete: write failure; inspect artifact and item history before rerunning');
                 }
             }
         }

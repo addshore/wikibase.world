@@ -1,0 +1,34 @@
+name: Availability review (dry run only)
+on:
+  workflow_dispatch:
+    inputs:
+      items:
+        description: 'Wikibase World QIDs, comma-separated (1–20). No edits.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci --ignore-scripts
+      - name: Review availability (no edits)
+        env:
+          ITEMS: ${{ inputs.items }}
+        run: node --import tsx src/rewrite/cli/availability.ts "$ITEMS" | tee availability.json
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: availability-review
+          path: availability.json
+          if-no-files-found: error

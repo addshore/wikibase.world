@@ -69,6 +69,8 @@ jobs:
           TARGET_WIKIBASE_PASSWORD: ${{ (github.event_name == 'schedule' || inputs.write) && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
+          source .github/scripts/trim-inputs.sh
+          trim_inputs SNAPSHOT_ITEMS
           args=()
           if [[ "$SNAPSHOT_ITEMS" == "all" ]]; then
             args+=(--all)
@@ -87,9 +89,10 @@ jobs:
           if (!fs.existsSync('snapshot.jsonl')) process.exit(0);
           const rows = fs.readFileSync('snapshot.jsonl', 'utf8').split('\n').filter(Boolean).map(JSON.parse);
           const successful = rows.filter(r => r.status === 'ok');
+          const review = rows.filter(r => r.review === 'wikibase-not-detected').map(r => r.id);
           const edited = successful.filter(r => r.result?.written > 0);
           const counts = ['ok', 'ineligible', 'skipped', 'write-failed'].map(s => `- ${s}: ${rows.filter(r => r.status === s).length}`).join('\n');
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Wikibase snapshots\n${counts}\n- Edited items: ${edited.length}\n- Updated statements: ${edited.reduce((sum, r) => sum + r.result.written, 0)}\n\nSee JSONL artifact for full results.\n`);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Wikibase snapshots\n${counts}\n- Edited items: ${edited.length}\n- Updated statements: ${edited.reduce((sum, r) => sum + r.result.written, 0)}\n\nMediaWiki online, Wikibase not detected (review only): ${review.join(', ') || 'none'}\n\nSee JSONL artifact for full results.\n`);
           JS
       - uses: actions/upload-artifact@v4
         if: always()

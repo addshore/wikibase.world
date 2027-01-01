@@ -175,3 +175,29 @@ describe('paced Cloud registry GET transport', () => {
         assert.deepEqual(safe.starts, []);
     });
 });
+
+it('Metadata-only transport can extend 429 cooldowns and respect an absolute deadline', async () => {
+    let t=0,calls=0;
+    const waits:number[]=[];
+    const transport=createCloudRegistryFetch({origin,now:()=>t,sleep:async ms=>{waits.push(ms);t+=ms;},log:()=>{},
+        metadata429:true,maxRequestTimeMs:360_000,deadlineMs:100_000,
+        fetch:async()=>{calls++;return new Response('limited',{status:429,headers:{'Retry-After':'0'}});}});
+    const response=await transport('initial')(entityUrl);
+    assert.equal(response.status,429);
+    assert.deepEqual(waits,[1000,2000,5000,15000,30000]);assert.equal(calls,6);
+});
+
+it('Metadata write-mode reads stop after eight retries, three 60s waits, or a larger header', async () => {
+    for (const {header,expected} of [
+        {header:'0',expected:[1000,2000,5000,15000,30000,60000,60000,60000]},
+        {header:'60',expected:[60000,60000,60000]},
+        {header:'61',expected:[]},
+        {header:'4',expected:[4000,4000,5000,15000,30000,60000,60000,60000]},
+    ]){
+        let t=0,calls=0;const waits:number[]=[];
+        const get=createCloudRegistryFetch({origin,now:()=>t,sleep:async ms=>{t+=ms;waits.push(ms);},log:()=>{},metadata429:true,maxRequestTimeMs:360000,
+            fetch:async()=>{calls++;return new Response('limited',{status:429,headers:{'Retry-After':header}});}});
+        assert.equal((await get('initial')(entityUrl)).status,429);
+        assert.equal(calls,expected.length+1);assert.deepEqual(waits,expected);
+    }
+});

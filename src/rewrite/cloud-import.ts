@@ -166,6 +166,7 @@ export type CloudPlan = {
     action: 'existing' | 'new' | 'review' | 'absent';
     reason: string;
     absenceCategory?: AbsenceCategory;
+    proposedAvailability?: { property: 'P13'; value: 'Q57'; reviewOnly: true };
     site?: string;
     providerId?: string;
     registry: RegistryRow[];
@@ -254,9 +255,16 @@ export function planCloudImport(candidates: WikiCandidate[], rows: RegistryRow[]
     for (const row of rows) {
         if ((!row.hosts.includes('Q8') && !row.ids.some(Boolean)) || matched.has(row.item) || (!row.ambiguous && row.currentStatus === 'Q57')) continue;
         const { absenceCategory, detail } = assessAbsence(row, domains, ids);
+        // Both keys are absent from the complete listing (matched excludes
+        // moves/reuse). Only propose deletion for an unambiguous default origin.
+        const deletion = absenceCategory === 'cloud-domain-check' &&
+            /^https:\/\/[a-z0-9-]+\.wikibase\.cloud\/?$/i.test(row.ranked.site!);
         results.push({
             action: 'absent', absenceCategory,
-            reason: `Absent from public provider list; NOT proof of deletion, review only. ${detail}`,
+            ...(deletion && { proposedAvailability: { property: 'P13', value: 'Q57', reviewOnly: true } as const }),
+            reason: deletion
+                ? 'Default Cloud domain and ID both absent; propose P13 (availability status) → Q57 (offline permanently), review only.'
+                : `Absent from public provider list; NOT proof of deletion, review only. ${detail}`,
             site: row.ranked.site, providerId: row.ranked.providerId, registry: [row],
         });
     }

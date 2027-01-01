@@ -93,10 +93,10 @@ export function selectSnapshotWriteClaims(plan: ReturnType<typeof prepareSnapsho
     return plan.claims.filter(claim => claim.id || canAdd(claim.mainsnak.property));
 }
 
-export async function verifySnapshotRevision(api: URL, target: TargetWiki, fetchImpl: typeof fetch = globalThis.fetch, sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))): Promise<void> {
+export async function verifySnapshotRevision(api: URL, target: TargetWiki, fetchImpl: typeof fetch = globalThis.fetch, sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)), retry429 = true): Promise<void> {
     const check = () => fetchImpl(api, { signal: AbortSignal.timeout(25_000), headers: { 'User-Agent': 'WikibaseWorld-Addbot-Snapshot/1.0 (https://github.com/addshore/wikibase.world)' } });
     let before = await check();
-    if ([429, 502, 503, 504].includes(before.status)) {
+    if ((retry429 && before.status === 429) || [502, 503, 504].includes(before.status)) {
         const retryAfter = before.headers.get('retry-after');
         const delay = retryAfter === null ? 5_000 : /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
         if (Number.isFinite(delay) && delay <= 30_000) {

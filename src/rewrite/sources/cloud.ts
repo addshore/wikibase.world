@@ -33,7 +33,7 @@ function isCloudApiWiki(value: unknown): value is CloudApiWiki {
         (wiki.sitename == null || typeof wiki.sitename === 'string');
 }
 
-function shouldUseDomainAsLabel(sitename: string): boolean {
+export function shouldUseDomainAsLabel(sitename: string): boolean {
     const name = sitename.toLowerCase();
     const ignoredNames = ['test', 'testwiki', 'wikibase', 'testing'];
     return ignoredNames.includes(name) ||

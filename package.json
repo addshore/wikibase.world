@@ -18,7 +18,7 @@
     "wikibase:reset": "docker compose -p wikibase-world-local -f compose.wikibase.yml down -v",
     "import:cloud": "node --import tsx src/rewrite/cli/import-cloud.ts",
     "import:google": "tsx src/rewrite/cli/import-google.ts",
-    "import:miraheze": "tsx src/rewrite/cli/import-miraheze.ts",
+    "import:miraheze": "node --import tsx src/rewrite/cli/import-miraheze.ts",
     "import:list": "tsx src/rewrite/cli/import-list.ts",
     "sync:wikis": "tsx src/rewrite/cli/sync-wikis.ts",
     "snapshot": "node --import tsx cmd/snapshot.ts",
@@ -26,7 +26,9 @@
     "wikibase:test:up": "docker compose -p wikibase-world-integration --env-file compose.wikibase.integration.env -f compose.wikibase.yml up -d",
     "wikibase:test:down": "docker compose -p wikibase-world-integration --env-file compose.wikibase.integration.env -f compose.wikibase.yml down",
     "wikibase:test:reset": "docker compose -p wikibase-world-integration --env-file compose.wikibase.integration.env -f compose.wikibase.yml down -v",
-    "import:metadata": "node --import tsx src/rewrite/cli/import-metadata.ts"
+    "import:metadata": "node --import tsx src/rewrite/cli/import-metadata.ts",
+    "audit:links": "node --import tsx src/rewrite/cli/audit-links.ts",
+    "discover:links": "node --import tsx src/rewrite/cli/discover-links.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.30.0",

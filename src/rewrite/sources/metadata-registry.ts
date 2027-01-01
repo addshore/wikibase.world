@@ -34,7 +34,7 @@ async function readResponse(url: URL, get: typeof fetch, phase: string) {
 
 export async function readWorld(get = createCloudRegistryFetch({
     origin: api.origin, fetch: (url, init) => fetch(url, { ...init, redirect: 'error' }),
-})('initial')) {
+})('initial'), options: { includeRecordedLinks?: boolean; includeInception?: boolean } = {}) {
     let phase = 'World namespace lookup';
     let page = 0;
     let ids: string[];
@@ -51,11 +51,11 @@ export async function readWorld(get = createCloudRegistryFetch({
         throw new RegistryReadError(phase + ': ' + failure(error));
     }
     if (!ids.length) throw new RegistryReadError(phase + ': empty registry');
-    return (await readWorldEntities(ids, get)).filter((w): w is World => w !== null);
+    return (await readWorldEntities(ids, get, false, options)).filter((w): w is World => w !== null);
 }
 
 /** Strict batched entity lookup. Only guard reads may accept explicit tombstones. */
-export async function readWorldEntities(ids: string[], get: typeof fetch, allowMissing = false): Promise<(World | null)[]> {
+export async function readWorldEntities(ids: string[], get: typeof fetch, allowMissing = false, options: { includeRecordedLinks?: boolean; includeInception?: boolean } = {}): Promise<(World | null)[]> {
     const world: (World | null)[] = [];
     for (let i = 0; i < ids.length; i += 50) {
         const batch = ids.slice(i, i + 50);
@@ -74,13 +74,27 @@ export async function readWorldEntities(ids: string[], get: typeof fetch, allowM
                 (Array.isArray(entity.claims) && entity.claims.length !== 0) ||
                 !Number.isSafeInteger(entity.lastrevid) || entity.lastrevid < 1) throw new RegistryReadError(phase + ': invalid or incomplete entity ' + id);
             const properties = ['P1', 'P2', 'P3', 'P13', 'P49', 'P53', 'P54'];
+            if (options.includeInception) properties.push('P5');
             if (properties.some(p => entity.claims[p] !== undefined && (!Array.isArray(entity.claims[p]) ||
                 entity.claims[p].some((c: World['claims'][string][number]) => !c?.mainsnak || typeof c.rank !== 'string' ||
                     typeof c.mainsnak.snaktype !== 'string' || typeof c.mainsnak.datatype !== 'string')))) {
                 throw new RegistryReadError(phase + ': malformed identity claims for ' + id);
             }
-            world.push({ id, lastrevid: entity.lastrevid, aliases: Object.values(entity.aliases ?? {}).flatMap(a => Array.isArray(a) ? a.map(v => v?.value).filter(v => typeof v === 'string') : []), claims: Object.fromEntries(
-                properties.filter(p => entity.claims[p]).map(p => [p, entity.claims[p]])) });
+            // The link workflow can inventory both halves without another API
+            // pass: wbgetentities already returned every claim. Record absence
+            // explicitly, but never silently erase a malformed collection.
+            const linkClaims: World['claims'] = {};
+            if (options.includeRecordedLinks) {
+                for (const property of ['P55','P56']) {
+                    const raw = entity.claims[property];
+                    if (raw !== undefined && !Array.isArray(raw)) {
+                        throw new RegistryReadError(phase + ': malformed relationship claims for ' + id);
+                    }
+                    linkClaims[property] = raw ?? [];
+                }
+            }
+            world.push({ id, lastrevid: entity.lastrevid, aliases: Object.values(entity.aliases ?? {}).flatMap(a => Array.isArray(a) ? a.map(v => v?.value).filter(v => typeof v === 'string') : []), claims: { ...linkClaims, ...Object.fromEntries(
+                properties.filter(p => entity.claims[p]).map(p => [p, entity.claims[p]])) } });
         }
     }
     return world;
@@ -101,14 +115,20 @@ function dateString(ms: number) { return new Date(ms).toISOString().replace('.00
  * A deleted/redirected item keeps its old identities as conservative blockers. */
 export function createRegistryGuard(get: typeof fetch) {
     let cursor: number | undefined;
+    let started: number | undefined;
     return {
-        async begin() {
+        async begin(snapshotStarted?: number) {
             const url = new URL(api);
             url.search = new URLSearchParams({ action: 'query', curtimestamp: '1', maxlag: '5', format: 'json', formatversion: '2' }).toString();
             const payload = await readResponse(url, get, 'World recent changes clock');
             if (payload?.error) throw new RegistryReadError('World recent changes clock: API error');
-            cursor = timestamp(payload?.curtimestamp) - overlapMs;
+            const serverNow=timestamp(payload?.curtimestamp);
+            if(snapshotStarted!==undefined&&(!Number.isSafeInteger(snapshotStarted)||snapshotStarted>serverNow||snapshotStarted<serverNow-14*86400000))
+                throw new RegistryReadError('World recent changes guard: invalid snapshot start');
+            cursor = (snapshotStarted??serverNow) - overlapMs;
+            started=snapshotStarted??serverNow;
         },
+        snapshotStarted(){if(started===undefined)throw new RegistryReadError('World guard not initialized');return started;},
         async refresh(world: World[], confirmed: ReadonlyMap<string, number>) {
             if (cursor === undefined) throw new RegistryReadError('World recent changes guard not initialized');
             const changed = new Set<string>();

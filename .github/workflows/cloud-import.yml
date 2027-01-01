@@ -73,6 +73,8 @@ jobs:
           TARGET_WIKIBASE_PASSWORD: ${{ (github.event_name == 'schedule' || inputs.write) && secrets.WORLD_PASSWORD || '' }}
         run: |
           set -o pipefail
+          source .github/scripts/trim-inputs.sh
+          trim_inputs CLOUD_FILTER CLOUD_LIMIT
           args=()
           if [[ -n "$CLOUD_FILTER" ]]; then args+=("--filter=$CLOUD_FILTER"); fi
           if [[ -n "$CLOUD_LIMIT" ]]; then args+=("--limit=$CLOUD_LIMIT"); fi
@@ -87,13 +89,14 @@ jobs:
           const rows = fs.readFileSync('cloud-import.jsonl', 'utf8').split('\n').filter(Boolean).map(JSON.parse);
           const counts = rows.reduce((acc, r) => { acc[r.action] = (acc[r.action] || 0) + 1; return acc; }, {});
           const text = Object.entries(counts).map(([action, count]) => `- ${action}: ${count}`).join('\n');
+          const proposed = rows.filter(r => r.proposedAvailability?.value === 'Q57').length;
           const categories = rows.filter(r => r.action === 'absent').reduce((acc, r) => {
             const category = r.absenceCategory || 'unclassified';
             acc[category] = (acc[category] || 0) + 1;
             return acc;
           }, {});
           const categoryNames = {
-            'cloud-domain-check': 'Current default Cloud hostname (further availability check)',
+            'cloud-domain-check': 'Current default Cloud hostname',
             'custom-domain-check': 'Custom/non-default hostname (independent verification)',
             'not-current': 'Historical host or already permanently offline',
             ambiguous: 'Ambiguous identity/status (not a status-check candidate)',
@@ -102,7 +105,7 @@ jobs:
           const split = Object.keys(categories).length ? Object.entries(categoryNames)
             .filter(([category]) => category !== 'unclassified' || categories[category])
             .map(([category, label]) => `- ${label}: ${categories[category] || 0}`).join('\n') : '';
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Wikibase Cloud import\n${text}\n\n${split ? `### Absent sites by recommended follow-up\n${split}\n\n` : ''}See JSONL artifact for evidence, conflicts and absent sites. Absence is review-only; no existing site availability checks or edits were made.\n`);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Wikibase Cloud import\n${text}\n\n${split ? `### Absent sites by recommended follow-up\n${split}\n\n` : ''}Proposed P13 (availability status) → Q57 (offline permanently): ${proposed} (review only).\n\nSee JSONL artifact for evidence, conflicts and absent sites. Absence is review-only; no existing site availability checks or edits were made.\n`);
           JS
       - uses: actions/upload-artifact@v4
         if: always()
