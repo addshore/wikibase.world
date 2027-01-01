@@ -11,7 +11,8 @@ https://wikibase.world/wiki/Special:Contributions/Addbot
 | [Wikibase snapshots](docs/snapshot.md) | Software/statistics and supported entity types (manual dry-run by default) | Mondays 03:00 UK | Scheduled writes (all), manual (all or explicit IDs) |
 | [Wikibase Cloud import](docs/cloud-import.md) | Import verified new Cloud sites and review lifecycle changes | Alternate dates from 1 Jan 2027, 12:17 UK | Scheduled writes (350 candidate limit), manual |
 | [Wikibase link discovery](docs/relationship-discovery.md) | Scan data/community links; dry run by default, optional allowlist for verified additions | None | Manual (1–25 sources) |
-| Rewrite Wiki Import | Discover/import Google, Miraheze, or a URL list | None | Manual |
+| [Miraheze import](docs/miraheze-import.md) | Verify new repositories via WikiDiscover and ManageWiki; report status | None | Manual |
+| Rewrite Wiki Import | Discover/import Google or a URL list | None | Manual |
 | Rewrite Wiki Sync | Synchronize existing Wikibase World items | None | Manual |
 | Test / Lint | Validate the repository | None | Push / pull request |
 
@@ -31,8 +32,8 @@ The first replacement paths are wikibase.cloud, Google, Miraheze, and explicit
 URL-list discovery. [Cloud import](docs/cloud-import.md) is now a separate
 workflow with scheduled and manual runs. It creates verified new sites and reports conflicting or absent
 installations for review, never changing existing IDs or statuses. Google creates
-items with their domain label, site, and active status; Miraheze maps host, site,
-and banner-derived status. Miraheze synchronizes the activity status.
+items with their domain label, site, and active status. The separate Miraheze importer
+never synchronizes status from banners or assumes an absent wiki is offline.
 `sync:wikis` also scans external links from item/property pages and adds
 relationships between known wikis through P55/P56. Host detection now covers
 Wikibase Cloud, Professional Wiki, Miraheze/Wikitide, and WMF Labs, including
@@ -43,14 +44,14 @@ were removed: Cloud and Google were disabled for inactivity, Tidy World was
 manually disabled, and the remaining legacy import workflows were manual-only.
 Their scripts remain for parity comparisons. `Rewrite Wiki Sync` and
 `Rewrite Wiki Import` are manual-only and default to a 25-item dry-run; they
-write only when their `write` input is checked. Rewrite Import supports Google, Miraheze, and a user-provided URL list. No rewrite workflow is scheduled yet.
+write only when their `write` input is checked. Rewrite Import supports Google and a user-provided URL list. No rewrite workflow is scheduled yet.
 Sync can run all updates or one focused action: software/version, wiki metrics,
 hosting metadata, wiki-to-wiki links, page metadata cleanup, or activity dates
 and status. Select targets by site substring, hostname (including subdomains),
 exact Wikibase World item ID, or random sample. The default is a random sample
 of 25; dry-run stays enabled unless `write` is checked.
 
-The importers are dry-run by default. Cloud import targets Wikibase World by default; the generic rewrite targets a local instance:
+The importers are dry-run by default. Cloud and Miraheze import target Wikibase World by default; the generic rewrite targets a local instance:
 
 ```sh
 npm run import:cloud -- --limit=10

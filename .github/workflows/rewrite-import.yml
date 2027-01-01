@@ -6,11 +6,10 @@ on:
       source:
         description: Discovery source to run
         required: true
-        default: miraheze
+        default: url-list
         type: choice
         options:
           - google
-          - miraheze
           - url-list
       limit:
         description: Maximum candidates to process (leave empty for all)
@@ -91,9 +90,6 @@ jobs:
           case "$IMPORT_SOURCE" in
             google)
               npm run import:google -- "${args[@]}"
-              ;;
-            miraheze)
-              npm run import:miraheze -- "${args[@]}"
               ;;
             url-list)
               if [[ -z "$IMPORT_URLS" ]]; then

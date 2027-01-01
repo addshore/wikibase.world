@@ -34,7 +34,7 @@ async function readResponse(url: URL, get: typeof fetch, phase: string) {
 
 export async function readWorld(get = createCloudRegistryFetch({
     origin: api.origin, fetch: (url, init) => fetch(url, { ...init, redirect: 'error' }),
-})('initial'), options: { includeRecordedLinks?: boolean } = {}) {
+})('initial'), options: { includeRecordedLinks?: boolean; includeInception?: boolean } = {}) {
     let phase = 'World namespace lookup';
     let page = 0;
     let ids: string[];
@@ -55,7 +55,7 @@ export async function readWorld(get = createCloudRegistryFetch({
 }
 
 /** Strict batched entity lookup. Only guard reads may accept explicit tombstones. */
-export async function readWorldEntities(ids: string[], get: typeof fetch, allowMissing = false, options: { includeRecordedLinks?: boolean } = {}): Promise<(World | null)[]> {
+export async function readWorldEntities(ids: string[], get: typeof fetch, allowMissing = false, options: { includeRecordedLinks?: boolean; includeInception?: boolean } = {}): Promise<(World | null)[]> {
     const world: (World | null)[] = [];
     for (let i = 0; i < ids.length; i += 50) {
         const batch = ids.slice(i, i + 50);
@@ -74,6 +74,7 @@ export async function readWorldEntities(ids: string[], get: typeof fetch, allowM
                 (Array.isArray(entity.claims) && entity.claims.length !== 0) ||
                 !Number.isSafeInteger(entity.lastrevid) || entity.lastrevid < 1) throw new RegistryReadError(phase + ': invalid or incomplete entity ' + id);
             const properties = ['P1', 'P2', 'P3', 'P13', 'P49', 'P53', 'P54'];
+            if (options.includeInception) properties.push('P5');
             if (properties.some(p => entity.claims[p] !== undefined && (!Array.isArray(entity.claims[p]) ||
                 entity.claims[p].some((c: World['claims'][string][number]) => !c?.mainsnak || typeof c.rank !== 'string' ||
                     typeof c.mainsnak.snaktype !== 'string' || typeof c.mainsnak.datatype !== 'string')))) {
