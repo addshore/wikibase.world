@@ -45,7 +45,7 @@ export function registrySites(world: World[]): { online: RegistrySite[]; held: {
 
     const online: RegistrySite[] = [], held: {id:string;reason:string}[] = [];
     for (const entity of world) {
-        if (!itemId(entity.id)) continue;
+        if (!itemId(entity.id)||entity.lastrevid===-1) continue;
         if (!currentValues(entity.claims.P3).some(v => obj(v).id === 'Q10')) continue;
         const statuses = currentValues(entity.claims.P13);
         if (statuses.length !== 1 || obj(statuses[0]).id !== 'Q54') continue;

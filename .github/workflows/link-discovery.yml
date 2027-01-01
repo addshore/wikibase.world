@@ -51,6 +51,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: wikibase-world-link-discovery
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   discover-links:
     if: github.repository == 'addshore/wikibase.world' && github.ref == 'refs/heads/main'

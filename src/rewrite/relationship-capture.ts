@@ -38,7 +38,7 @@ interface Profile {
 }
 
 class CaptureError extends Error {}
-export function createRelationshipTransport(get: typeof fetch = publicSnapshotFetch, sleep = pause, deadlineMs?:number) {
+export function createRelationshipTransport(get: typeof fetch = publicSnapshotFetch, sleep = pause, deadlineMs?:number, pacingMultiplier=1) {
     // Cache only a successful siteinfo response within this run. Source
     // and destination roles validate their requirements independently;
     // in particular we never share mutable source entities between scans.
@@ -47,7 +47,7 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
     let lastInterval=0;
     const throttled = new Set<string>();
     let recovered429=false;
-    const interval=(site:RegistrySite)=>Math.max(linkRequestInterval(site),recovered429?1250:0);
+    const interval=(site:RegistrySite)=>Math.max(linkRequestInterval(site)*(linkRequestInterval(site)===1250?pacingMultiplier:1),recovered429?1250:0);
     const request = async (site:RegistrySite,endpoint:URL,params?:Params,sourceDeadlineMs?:number):Promise<Obj>=>{
         const root=new URL(site.baseUrl);
         const url=new URL(endpoint);
