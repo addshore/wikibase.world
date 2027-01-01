@@ -39,9 +39,7 @@ interface Profile {
 
 class CaptureError extends Error {}
 export function createRelationshipTransport(get: typeof fetch = publicSnapshotFetch, sleep = pause, deadlineMs?:number, pacingMultiplier=1) {
-    // Cache only a successful siteinfo response within this run. Source
-    // and destination roles validate their requirements independently;
-    // in particular we never share mutable source entities between scans.
+    // Cache successful siteinfo responses, never mutable source entities.
     const siteinfo=new Map<string,Obj>();
     let lastRequest = -Infinity;
     let lastInterval=0;
@@ -59,7 +57,7 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
         const service=linkRequestInterval(site)===1250?'wikibase.cloud':root.hostname;
         if(throttled.has(service))throw new CaptureError('throttled: further requests to this hosting service paused');
         // Share pacing, siteinfo and 429 state across sources. Only this
-        // deadline changes, including while verifying a source's targets.
+        // deadline changes between sources.
         const end=Math.min(deadlineMs??Infinity,sourceDeadlineMs??Infinity);
         const expired=()=>new CaptureError(end===deadlineMs?'full scan deadline reached':'source deadline reached');
         if(Date.now()>=end)throw expired();
@@ -133,17 +131,7 @@ function safeReason(error:unknown) {
     return error instanceof CaptureError?error.message:'API request or response validation failed';
 }
 
-// MediaInfo repositories (notably Commons) expose a local Wikibase
-// concept base and file pages, but no Item/Property namespaces. Verify
-// their own advertised routes as destinations only, never as Q/P sources.
-function mediaRepository(general:Obj,namespaces:Record<string,Obj>,root:URL) {
-    const file=namespaces['6'];
-    return general['wikibase-conceptbaseuri']===root.origin+'/entity/'&&
-        obj(obj(general['wikibase-propertytypes']).commonsMedia).valuetype==='string'&&
-        file?.id===6&&(file.canonical==='File'||file.name==='File');
-}
-
-async function profile(site:RegistrySite,ask:Requester,role:'source'|'destination'='source'):Promise<Profile>{
+async function profile(site:RegistrySite,ask:Requester):Promise<Profile>{
     const root=new URL(site.baseUrl);
     const paths=['/w/api.php','/api.php'];
     let last:unknown;
@@ -175,12 +163,11 @@ async function profile(site:RegistrySite,ask:Requester,role:'source'|'destinatio
             const namespaces=Object.fromEntries(Object.entries(obj(query.namespaces)).map(([key,val])=>[key,obj(val)]));
             const counts=['wikibase-item','wikibase-property'].map(model=>
                 Object.values(namespaces).filter(n=>n.defaultcontentmodel===model).length);
-            const pagesOnly=role==='destination'&&counts.every(count=>count===0)&&mediaRepository(general,namespaces,root);
             if(typeof general.server!=='string'||!/^(https?:)?\/\//i.test(general.server)||
                 new URL(general.server,root).origin!==root.origin||
                 typeof general.scriptpath!=='string'||general.scriptpath.replace(/\/$/,'')+'/api.php'!==path||
                 typeof general.articlepath!=='string'||
-                (!pagesOnly&&counts.some(count=>count!==1))){
+                counts.some(count=>count!==1)){
                 throw new CaptureError('siteinfo identity or namespace mismatch');
             }
             return {site:{id:site.id,baseUrl:site.baseUrl,siteinfo:data,entities:{}},api,namespaces};
@@ -721,7 +708,7 @@ async function indexCandidates(source:RegistrySite,p:Profile,ask:Requester,wante
  * Uncapped pagination within selected source, supported entity namespaces
  * and HTTP(S) main/entity pages. Deadline and 429 are explicit incomplete
  * outcomes, never evidence of absence. Keep accumulated positive observations
- * if a later page or target API fails.
+ * if a later source page fails.
  */
 export async function captureFullRelationshipSource(
     source:RegistrySite,registry:RegistrySite[],request:PacedRequester,
@@ -915,10 +902,13 @@ export async function captureFullRelationshipSource(
                             // iwlinks returns content interwiki links, not langlinks.
                             // Only resolved HTTP(S) URLs can be relationship evidence.
                             if(!/^https?:\/\//i.test(link.url))continue;
-                            const key=page.pageid+'|'+link.url;
+                            // Preserve mh resolution metadata even if the
+                            // same URL was captured in exturlusage. Only
+                            // audit's exact site-root rule may promote it.
+                            const key=page.pageid+'|'+link.url+(link.prefix==='mh'?'|mh:'+link.title:'');
                             if(existing.has(key))continue;
                             existing.add(key);
-                            p.site.rendered.push({title:page.title,ns:0,pageid:Number(page.pageid),url:link.url,capture:'interwiki'});
+                            p.site.rendered.push({title:page.title,ns:0,pageid:Number(page.pageid),url:link.url,capture:'interwiki',interwiki:{prefix:link.prefix,title:link.title}});
                         }
                     }
                     phase.pages++;
@@ -947,22 +937,13 @@ export async function captureFullRelationshipSource(
     }
 
     const hosts=referencedHosts(p.site);
-    const formatterHosts=modes.dataLinks?formatterDefinitionHosts(p.site):new Set<string>();
-    const matching=registry.filter(s=>s.id!==source.id&&hosts.has(new URL(s.baseUrl).hostname))
-        .sort((a,b)=>Number(formatterHosts.has(new URL(b.baseUrl).hostname))-Number(formatterHosts.has(new URL(a.baseUrl).hostname)));
-    coverage.targets.matched=matching.length;
-    // The relationship is between installations, not a claim that a
-    // destination entity exists. Never send observed IDs to a target.
-    const targets:LinkSite[]=[];
-    for(const target of matching){
-        if(coverage.stopped)break;
-        try{
-            const destination=await profile(target,ask,'destination');
-            targets.push({...destination.site,scan:false});
-            coverage.targets.profilesVerified++;
-        }catch(error){failed('target '+target.id,error);}
-    }
-    coverage.targets.complete=coverage.targets.profilesVerified===matching.length;
+    // The source is the evidence. A World identity is enough to test the
+    // observed route locally; availability belongs to the status workflow.
+    const targets:LinkSite[]=registry
+        .filter(s=>s.id!==source.id&&hosts.has(new URL(s.baseUrl).hostname))
+        .map(({id,baseUrl})=>({id,baseUrl,registryOnly:true,scan:false}));
+    coverage.targets.matched=targets.length;
+    coverage.targets.complete=true;
     budget.elapsedMs=Date.now()-started;
     const complete=!coverage.stopped&&Object.values(coverage.entities).every(x=>x.status!=='incomplete')&&
         coverage.index?.status!=='incomplete'&&Object.values(coverage.rendered).every(x=>x.status!=='incomplete')&&coverage.starterSources!=='incomplete'&&coverage.targets.complete;

@@ -186,8 +186,8 @@ jobs:
               ...Object.entries({...s.fullCoverage.entities,...s.fullCoverage.rendered}).map(([name,p]) =>
                 '| ' + name + ' | ' + p.status + ' | ' + p.pages + ' | ' + (p.listed ?? '—') + ' | ' + p.rows + ' |'),
               '',
-              'Targets: ' + s.fullCoverage.targets.profilesVerified + '/' + s.fullCoverage.targets.matched +
-                ' site profiles verified (page existence not checked); ' + (s.fullCoverage.targets.complete?'complete':'incomplete') +
+              'Registered target hosts matched: ' + s.fullCoverage.targets.matched +
+                ' (local route checks only, no destination requests); ' + (s.fullCoverage.targets.complete?'complete':'incomplete') +
                 (s.fullCoverage.stopped?' (stopped: '+s.fullCoverage.stopped+')':''),
               '',
             ]),

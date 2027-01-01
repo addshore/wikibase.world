@@ -29,7 +29,7 @@ function item(id:string,claims:Record<string,unknown[]>={},datatype?:string){
 function statement(url:string){
     return {rank:'normal',mainsnak:{property:'P1',datatype:'url',snaktype:'value',datavalue:{type:'string',value:url}}};
 }
-function scripted(stop?:'429'|'bad-token'|'target-failure'){
+function scripted(stop?:'429'|'bad-token'|'late-error'){
     const calls:URL[]=[];
     let itemPages=0,httpsPages=0;
     const mock:typeof fetch=async(input,init)=>{
@@ -37,7 +37,7 @@ function scripted(stop?:'429'|'bad-token'|'target-failure'){
         assert.ok(registry.some(s=>s.baseUrl===u.origin));assert.equal(init?.redirect,'error');
         const q=u.searchParams;
         if(u.pathname.includes('manifest'))return new Response('',{status:404});
-        if(stop==='target-failure'&&u.origin===targets[0].baseUrl)return new Response('',{status:503});
+        if(stop==='late-error'&&q.get('euprotocol')==='http')return new Response('',{status:503});
         assert.equal(u.pathname,'/w/api.php');
         if(q.get('prop')==='iwlinks')return Response.json({batchcomplete:true});
         if(q.get('meta')==='siteinfo')return Response.json(siteinfo(u.origin));
@@ -86,12 +86,11 @@ test('full collector traverses beyond old five pages, 12 sites and 50 target IDs
     assert.equal(capture.fullCoverage?.entities['wikibase-lexeme'].rows,1);
     assert.equal(capture.fullCoverage?.rendered.https.pages,6);
     assert.equal(capture.fullCoverage?.rendered.http.rows,1);
-    assert.equal(capture.fullCoverage?.targets.profilesVerified,13);
+    assert.equal(capture.fullCoverage?.targets.matched,13);
     assert.equal(capture.fullCoverage?.targets.entitiesChecked,0);
     assert.equal(capture.fullCoverage?.targets.entitiesRequested,0);
     const remote=m.calls.filter(u=>u.origin!==src.baseUrl);
-    assert.equal(remote.length,13);
-    assert.ok(remote.every(u=>u.searchParams.get('meta')==='siteinfo'));
+    assert.equal(remote.length,0);
     assert.equal(capture.targets.length,13);
     const report=await runLinkDiscovery(parseOptions(['--full','--items=Q100']),{
         registry:async()=>world,claims:async ids=>world.filter(r=>ids.includes(r.id)),
@@ -114,8 +113,8 @@ test('full collector traverses beyond old five pages, 12 sites and 50 target IDs
     assert.deepEqual(unplanned.eligibleAllowlistKeys,[]);
 });
 
-test('late 429, repeating cursor and failed destination profile retain partial observations and never claim complete',async()=>{
-    for(const stop of ['429','bad-token','target-failure'] as const){
+test('late 429 and repeating cursor retain partial observations and never claim complete',async()=>{
+    for(const stop of ['429','bad-token'] as const){
         const m=scripted(stop);
         const capture=await captureFullRelationshipSource(src,registry,m.ask);
         assert.equal(capture.complete,false);
@@ -128,13 +127,9 @@ test('late 429, repeating cursor and failed destination profile retain partial o
             assert.ok(!m.calls.some(u=>u.searchParams.get('action')==='wbgetentities'));
             await assert.rejects(captureFullRelationshipSource({...targets[0],cloudPacing:true},registry,m.ask),/throttled/);
             assert.ok(!m.calls.some(u=>u.searchParams.get('list')==='exturlusage'));
-        }else if(stop==='bad-token'){
+        }else{
             assert.equal(coverage.entities['wikibase-item'].status,'incomplete');
             assert.equal(coverage.entities['wikibase-item'].pages,1);
-        }else{
-            assert.equal(coverage.targets.complete,false);
-            assert.equal(coverage.targets.profilesVerified,12);
-            assert.ok(!capture.targets.some(t=>t.id==='Q101'));
         }
     }
 });
@@ -151,7 +146,7 @@ test('both live modes require the full collector; only old offline fixtures can 
     assert.equal(fullCalls,1);
     const write=await runLinkDiscovery(parseOptions(['--items=Q100','--write']),{
         ...deps,schema:{dataProperty:'P55',communityProperty:'P79'},claims:async()=>world,
-        fullCapture:async()=>captureFullRelationshipSource(src,registry,scripted('target-failure').ask),
+        fullCapture:async()=>captureFullRelationshipSource(src,registry,scripted('late-error').ask),
     });
     assert.deepEqual(write.incomplete,['Q100']);
     assert.deepEqual(write.eligibleAllowlistKeys,[]);
@@ -186,7 +181,7 @@ test('actual CLI fixture replay distinguishes completed source scan and refuses 
     }finally{globalThis.fetch=oldFetch;console.log=oldLog;console.error=oldError;await rm(dir,{recursive:true,force:true});}
 });
 
-test('full collector reuses the Wikidata profile for HTTPS twins without requesting any target IDs',async()=>{
+test('full collector matches registered Wikidata routes for HTTPS twins without requesting any target IDs',async()=>{
     const wd={id:'Q1',baseUrl:'https://www.wikidata.org',lastrevid:5};
     const requested:string[]=[];
     const mock:typeof fetch=async(input)=>{
@@ -230,11 +225,11 @@ test('full collector reuses the Wikidata profile for HTTPS twins without request
         assert.equal(audit.relationships[0].capturedEntityTargets,0);
     }
     assert.deepEqual(requested,[]);
-    assert.equal(profiles,1);
+    assert.equal(profiles,0);
 });
 
 test('a local MediaInfo repository can be a file/category destination, not an Item source',async()=>{
-    const media=targets[0];
+    const media={id:'Q2',baseUrl:'https://commons.wikimedia.org',lastrevid:3};
     const repo={query:{general:{
         server:media.baseUrl,scriptpath:'/w',articlepath:'/wiki/$1',
         'wikibase-conceptbaseuri':media.baseUrl+'/entity/',
@@ -260,17 +255,13 @@ test('a local MediaInfo repository can be a file/category destination, not an It
         return new Response('',{status:404});
     };
     const ask=createRelationshipTransport(mock,async()=>{});
-    const c=await captureFullRelationshipSource(src,registry,ask);
+    const c=await captureFullRelationshipSource(src,[src,media],ask);
     assert.equal(c.complete,true);
     const audit=auditWikiLinks({sites:[c.source,...c.targets]},'site');
     const selection=selectLinkCandidates(audit,{dataLinks:true,communityLinks:true});
     assert.deepEqual(selection.included,{data:1,community:0});
     assert.deepEqual(selection.candidates[0].support.map(row=>row.targetRoute),['page','page']);
     await assert.rejects(captureFullRelationshipSource(media,registry,ask),/identity or namespace/);
-    repo.query.general['wikibase-conceptbaseuri']='https://other.example/entity/';
-    const foreign=await captureFullRelationshipSource(src,registry,createRelationshipTransport(mock,async()=>{}));
-    assert.equal(foreign.complete,false);
-    assert.equal(foreign.targets.length,0);
 });
 
 test('large first source is deferred before claims, but remains a usable target for the next wiki',async t=>{
@@ -589,4 +580,83 @@ test('homepage fallback refuses cross-origin or HTTPS downgrade at every redirec
         await assert.rejects(captureFullRelationshipSource(src,registry,createRelationshipTransport(mock,async()=>{})),/API discovery tried/);
         assert.deepEqual(requests.map(u=>u.pathname),['/w/api.php','/api.php','/']);
     }
+});
+
+test('offline destinations count, but cannot be sources; reused or changed hosts hold only their own links',async()=>{
+    const rows=structuredClone(world);
+    rows[1].claims.P13=[claim({id:'Q72'})];
+    rows.push({...structuredClone(rows[2]),id:'Q300',claims:{...rows[2].claims,
+        P1:[claim('https://new.example'),{...claim(targets[1].baseUrl),rank:'deprecated'}]}});
+    const changed=structuredClone(rows);
+    changed[3].claims.P1=[claim('https://moved.example')];
+    let read=0;
+    const m=scripted();
+    const result=await runLinkDiscovery(parseOptions(['--items=Q100,Q101','--write']),{
+        registry:async()=>read++?changed:rows,refreshAfterCapture:true,
+        claims:async ids=>rows.filter(r=>ids.includes(r.id)),
+        capture:async()=>{throw Error('no samples');},
+        fullCapture:(s,sites)=>captureFullRelationshipSource(s,sites,m.ask),
+        schema:{dataProperty:'P55',communityProperty:'P79'},
+    });
+    assert.ok(m.calls.every(u=>u.origin===src.baseUrl));
+    assert.deepEqual(result.completed,['Q100']);
+    assert.deepEqual(result.held,['Q101']);
+    assert.ok(result.eligibleAllowlistKeys.includes('Q100:P55:Q101'));
+    assert.ok(result.eligibleAllowlistKeys.includes('Q100:P79:Q101'));
+    assert.ok(!result.proposals.some(p=>p.target==='Q102'));
+    assert.equal(result.proposals.find(p=>p.target==='Q103')?.forward.data?.action,'review');
+    assert.ok(!result.eligibleAllowlistKeys.includes('Q100:P55:Q103'));
+    assert.ok(result.eligibleAllowlistKeys.includes('Q100:P55:Q104'));
+});
+
+test('registry matching rejects unrecognised paths, query tricks, empty interwiki titles and malformed entities',()=>{
+    const root=targets[0].baseUrl;
+    const urls=['/wiki/','/wiki/%2F','/wiki/Item:P4','/wiki/Item:Q4?x','/wiki/Item:https%3A%2F%2Fexample.org',
+        '/wiki/../wiki/Example','/path/wiki/Example','/entity/Q4#foo','/prop/direct/P1','/w/index.php?title=File:X.jpg',
+        '/wiki/Main_Page','/entity/Q2'].map(path=>root+path);
+    const source={...src,siteinfo:siteinfo(src.baseUrl),rendered:urls.map(url=>({url,pageid:1,ns:0,title:'Examples'}))};
+    const audit=auditWikiLinks({sites:[source,{...targets[0],registryOnly:true,scan:false}]},'site');
+    const links=selectLinkCandidates(audit,{dataLinks:true,communityLinks:true});
+    assert.deepEqual(links.candidates[0].support.map(s=>s.url),urls.slice(-2));
+});
+
+test('mh: site-level interwiki evidence uses matching resolved host and does not duplicate an explicit root URL',async()=>{
+    const fallen={id:'Q301',baseUrl:'https://fallenstar.miraheze.org',lastrevid:1};
+    const other={id:'Q302',baseUrl:'https://other.miraheze.org',lastrevid:1};
+    const row={ns:0,title:'List of all wikis',pageid:1221};
+    const match={prefix:'mh',title:'fallenstar',url:fallen.baseUrl+'/wiki/'};
+    const mock:typeof fetch=async input=>{
+        const u=new URL(String(input)),q=u.searchParams;
+        assert.equal(u.origin,src.baseUrl);
+        if(q.get('meta')==='siteinfo')return Response.json(siteinfo(src.baseUrl));
+        if(q.get('list')==='exturlusage')return Response.json({query:{exturlusage:q.get('euprotocol')==='https'?[
+            {...row,url:fallen.baseUrl},{...row,url:match.url},{...row,url:other.baseUrl+'/wiki/'}]:[]}});
+        if(q.get('prop')==='iwlinks')return Response.json({batchcomplete:true,query:{pages:[{...row,iwlinks:[
+            match,match,{prefix:'other',title:'other',url:other.baseUrl+'/wiki/'},
+            {...match,url:other.baseUrl+'/wiki/'},
+            {prefix:'mh',title:'other',url:other.baseUrl+'/wiki/?x=1'},
+            {prefix:'mh',title:'other',url:other.baseUrl+'/wiki/#x'},
+            {prefix:'mh',title:'other',url:'https://user@other.miraheze.org/wiki/'},
+            {prefix:'mh',title:'other',url:other.baseUrl+'/wiki/../wiki/'},
+        ]}]}});
+        throw Error('unexpected request '+u.href);
+    };
+    const c=await captureFullRelationshipSource(src,[src,fallen,other],createRelationshipTransport(mock,async()=>{}),{dataLinks:false,communityLinks:true});
+    assert.ok(c.complete);
+    const a=auditWikiLinks({sites:[c.source,...c.targets]},'site');
+    const selection=selectLinkCandidates(a,{dataLinks:false,communityLinks:true});
+    assert.equal(selection.included.community,1);
+    assert.equal(selection.candidates[0].target,fallen.id);
+    assert.equal(selection.candidates[0].support.length,1);
+    // Same explicit API evidence without a normal root link still works.
+    const source={...c.source,rendered:c.source.rendered?.filter(r=>r.url!==fallen.baseUrl)};
+    const alone=selectLinkCandidates(auditWikiLinks({sites:[source,...c.targets]},'site'),{dataLinks:false,communityLinks:true});
+    assert.deepEqual(alone.candidates.map(c=>c.target),[fallen.id]);
+    assert.equal(alone.candidates[0].support[0].sourcePageId,1221);
+    assert.equal(alone.candidates[0].support[0].url,match.url);
+    assert.ok(alone.candidates[0].support[0].methods.includes('interwiki'));
+    assert.ok(alone.candidates[0].support[0].methods.includes('miraheze-site-interwiki'));
+    // Duplicate recorded identities are never disambiguated by mh: syntax.
+    const ambiguous=selectLinkCandidates(auditWikiLinks({sites:[source,...c.targets,{...fallen,id:'Q303',registryOnly:true,scan:false}]},'site'),{dataLinks:false,communityLinks:true});
+    assert.equal(ambiguous.included.community,0);
 });
