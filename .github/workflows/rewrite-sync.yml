@@ -13,7 +13,6 @@ on:
           - software
           - metrics
           - hosting
-          - links
           - cleanup
           - activity
       limit:

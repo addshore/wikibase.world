@@ -36,8 +36,10 @@ complete listings contain neither its hostname nor its numeric ID. Custom domain
 ambiguous records and possible moves stay in review. Existing IDs never change. Google creates
 items with their domain label, site, and active status. The separate Miraheze importer
 never synchronizes status from banners or assumes an absent wiki is offline.
-`sync:wikis` also scans external links from item/property pages and adds
-relationships between known wikis through P55/P56. Host detection now covers
+Only [link discovery](docs/relationship-discovery.md) writes relationships:
+P55 for statements and P79 for wiki pages. P56 is report-only.
+`sync:wikis` (including `all`) and Tidy World no longer scan for links.
+Host detection now covers
 Wikibase Cloud, Professional Wiki, Miraheze/Wikitide, and WMF Labs, including
 Cloud endpoint/tool metadata. It also adds missing English descriptions and
 removes malformed legacy "Main Page - " aliases. The disabled Wikibase metadata
@@ -48,7 +50,7 @@ Their scripts remain for parity comparisons. `Rewrite Wiki Sync` and
 `Rewrite Wiki Import` are manual-only and default to a 25-item dry-run; they
 write only when their `write` input is checked. Rewrite Import supports Google and a user-provided URL list. No rewrite workflow is scheduled yet.
 Sync can run all updates or one focused action: software/version, wiki metrics,
-hosting metadata, wiki-to-wiki links, page metadata cleanup, or activity dates
+hosting metadata, page metadata cleanup, or activity dates
 and status. Select targets by site substring, hostname (including subdomains),
 exact Wikibase World item ID, or random sample. The default is a random sample
 of 25; dry-run stays enabled unless `write` is checked.
@@ -71,8 +73,7 @@ max item ID only after a logarithmic change of at least 0.5. Property counts
 are capped at 10,000 pages. It adds P13=Q54 only when the activity status is
 missing, leaves existing statuses unchanged, detects hosting providers, and
 rejects cross-host redirects. It normalizes P1 Main_Page URLs only when the
-short URL resolves to the identical page. It also adds P55/P56 relationships for known wikis
-linked from item/property pages, adds missing English descriptions, and removes
+short URL resolves to the identical page. It also adds missing English descriptions and removes
 malformed English aliases. All sync behavior is dry-run by default.
 
 Google discovery requires `SERPAPI_KEY`. For a different target, set

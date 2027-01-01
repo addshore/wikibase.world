@@ -43,6 +43,9 @@ export async function runWikiSyncCli(args = process.argv.slice(2)): Promise<void
     const item = getOption(args, '--item=');
     const random = args.includes('--random');
     const limit = parseLimit(getOption(args, '--limit='));
+    if (args.includes('--action=links')) {
+        throw new Error('--action=links retired: use npm run discover:links (dry run)');
+    }
     const actionOption = getOption(args, '--action=') ?? 'all';
     const action = WIKI_SYNC_ACTIONS.find(candidate => candidate === actionOption);
     if (!action) {
@@ -86,7 +89,7 @@ export async function runWikiSyncCli(args = process.argv.slice(2)): Promise<void
     const worker = async () => {
         while (nextWiki < wikis.length) {
             const wiki = wikis[nextWiki++];
-            await syncWiki(wiki, instance, knownWikis, claimWriter, wikibaseWriter, action, totals);
+            await syncWiki(wiki, instance, claimWriter, wikibaseWriter, action, totals);
         }
     };
 
@@ -104,25 +107,20 @@ export async function runWikiSyncCli(args = process.argv.slice(2)): Promise<void
 async function syncWiki(
     wiki: KnownWiki,
     targetInstance: string,
-    knownWikis: KnownWiki[],
     claimWriter: ClaimWriter | undefined,
     wikibaseWriter: WikibaseWriter | undefined,
     action: WikiSyncAction,
     totals: { planned: number; synced: number; current: number; skipped: number; failed: number },
 ): Promise<void> {
     try {
-        const plan = await planWikiSync(wiki, { targetInstance, knownWikis, action });
+        const plan = await planWikiSync(wiki, { targetInstance, action });
         if (plan.status === 'skipped') {
             totals.skipped++;
             console.log(`skipped   ${wiki.site} (${plan.reason})`);
             return;
         }
         for (const warning of plan.warnings) console.warn(`warning   ${warning}`);
-        if (
-            plan.syncs.length === 0 &&
-            plan.entitySyncs.length === 0 &&
-            plan.relatedSyncs.length === 0
-        ) {
+        if (!plan.syncs.length && !plan.entitySyncs.length) {
             totals.current++;
             console.log(`current   ${wiki.site}`);
             return;
@@ -144,18 +142,6 @@ async function syncWiki(
                 });
             }
             console.log(`${claimWriter ? 'synced' : 'planned'}   ${wiki.site} → ${wiki.item} (${sync.property}=${value})`);
-        }
-        for (const sync of plan.relatedSyncs) {
-            if (claimWriter) {
-                await claimWriter.ensureClaim({
-                    id: sync.item,
-                    property: sync.property,
-                    value: sync.value,
-                    policy: 'include',
-                    summary: `Add [[Property:${sync.property}]] relationship discovered from ${wiki.site}`,
-                });
-            }
-            console.log(`${claimWriter ? 'synced' : 'planned'}   ${wiki.site} → ${sync.item} (${sync.property}=${sync.value})`);
         }
         for (const sync of plan.entitySyncs) {
             if (wikibaseWriter) {

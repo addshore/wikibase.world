@@ -1,4 +1,5 @@
-import type { KnownWiki } from './model.js';
+// Historical host-only comparison for tests, not a source of live edits.
+import type { KnownWiki } from '../../src/rewrite/model.js';
 
 export const IGNORED_EXTERNAL_LINK_HOSTS = new Set([
     'www.wikidata.org',

@@ -47,7 +47,6 @@ export const Events = {
     DATA_SITEINFO: 'wiki.data.siteinfo',
     DATA_MANIFEST: 'wiki.data.manifest',
     DATA_INCEPTION: 'wiki.data.inception',
-    DATA_EXTERNAL_LINKS: 'wiki.data.external-links',
     DATA_FORMATTER_URLS: 'wiki.data.formatter-urls',
     DATA_PROPERTY_COUNT: 'wiki.data.property-count',
     DATA_MAX_ITEM_ID: 'wiki.data.max-item-id',
