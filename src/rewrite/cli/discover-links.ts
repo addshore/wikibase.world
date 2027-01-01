@@ -147,7 +147,7 @@ export async function runLinkDiscovery(options:LinkRunOptions,deps:LinkRunDepend
         }catch(error){
             // Captured external data and request errors are not printed as
             // raw arbitrary exception objects. The safe collector reports phase.
-            captureRows.push({id,status:'held',limitations:[error instanceof Error&&/^(?:API HTTP \d+|API request or response validation failed|siteinfo identity or namespace mismatch|incomplete property enumeration|captured source identity mismatch|captured target identity mismatch|HTTP 429: stopping external requests for this run|throttled: further external site requests paused|source deadline reached|full scan deadline reached)$/.test(error.message)?error.message:'capture failed or incomplete']});
+            captureRows.push({id,status:'held',limitations:[error instanceof Error&&/^(?:API HTTP \d+|API request or response validation failed|siteinfo identity or namespace mismatch|incomplete property enumeration|captured source identity mismatch|captured target identity mismatch|HTTP 429: pausing this hosting service for this run|throttled: further requests to this hosting service paused|source deadline reached|full scan deadline reached)$/.test(error.message)?error.message:'capture failed or incomplete']});
         }
     }
 
