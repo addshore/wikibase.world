@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { discoverItemIds, loadTargets, scrapeSnapshot } from '../src/snapshot.js';
+import { discoverItemIds, loadTargets, RepositoryNotDetected, scrapeSnapshot } from '../src/snapshot.js';
 import { createSnapshotWriter, prepareSnapshotWrite, selectSnapshotWriteClaims } from '../src/snapshot-write.js';
 import { publicSnapshotFetch } from '../src/snapshot-network.js';
 
@@ -41,7 +41,9 @@ export async function runSnapshotCli(argv: string[], fixture?: { fetch: typeof f
                 const result = results[k];
                 if (result.status === 'rejected') {
                     failed++;
-                    console.log(JSON.stringify({ id: target.id, site: target.site, status: 'skipped', reason: result.reason instanceof Error ? result.reason.message : String(result.reason) }));
+                    console.log(JSON.stringify({ id: target.id, site: target.site, status: 'skipped',
+                        ...(result.reason instanceof RepositoryNotDetected && { review: 'wikibase-not-detected', api: result.reason.api.href }),
+                        reason: result.reason instanceof Error ? result.reason.message : String(result.reason) }));
                     continue;
                 }
                 const snapshot = result.value;
