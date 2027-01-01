@@ -2,7 +2,7 @@
 
 The manual workflow scans five source registry Wikibases by default
 (1–25 configurable), with independent data and community checkboxes.
-The default is a **full dry run**, with no credentials. Limit is a count
+The default is a **property-first dry run**, with no credentials. Limit is a count
 of wikis, never a per-wiki sample budget. An explicit write run scans the
 same scope again. Only completed sources can produce eligible keys. A positively observed
 source → target data link belongs to P55 (links to Wikibase via statements);
@@ -29,7 +29,8 @@ fetching a site. It tries only conventional registered API endpoints;
 formatted and observed link URLs are never fetched. Manifest retrieval is
 optional and uses the fixed same-installation REST path. Every selected source is
 scanned through all API pages within the scope described below, including
-both HTTP and HTTPS external links and all local top-level entity claims.
+HTTP and HTTPS page links and top-level claims on properties and indexed
+source entities. Use `--exhaustive` to compare against all entity pages.
 
 ### What the link proves
 
@@ -332,12 +333,22 @@ The source selection and data/community switches still apply. The optional
 follow all pages within the following scope. A time limit, rate limit or
 missing page produces an incomplete scan, not a smaller successful sample:
 
-- Actual Item, Property and installed Lexeme namespaces: all nonredirected
-  entity pages, 500 per allpages request, hydrated by wbgetentities in
-  50-ID batches immediately after each page. Full entity claims make
-  formatter backlink sampling redundant.
-- Main and those entity namespaces: both HTTPS and HTTP exturlusage,
-  500 links per request until the API cursor ends.
+- Enumerate every local nonredirect Property (500 per allpages request).
+  Read all of their statements, including the property pages as data sources.
+  Identify URL properties and properties with formatter or target declarations
+  using the existing role checks. No new labels imply link semantics.
+- For groups of up to 50 such properties, exhaust linkshere (500 rows per
+  response) across Item, Property and installed Lexeme namespaces. Deduplicate
+  source IDs and read their real claims in batches of 50 with wbgetentities.
+  A backlink is not evidence: references, qualifiers and other mentions
+  alone never qualify. A missing or inconsistent page blocks the source.
+- For community links, exhaust both HTTPS and HTTP exturlusage (500 rows per
+  request) in namespace 0 only if it isn't an entity namespace.
+- **Comparison** (CLI `--exhaustive`) instead lists every nonredirect entity
+  in supported namespaces and includes rendered entity URLs. Use this to
+  check for stale or missing index entries, which property-first cannot
+  detect. A completed index traversal is not an entity census. Neither
+  method publishes counts or treats missing evidence as grounds for removal.
 - Every suspicious ordinary starter page needing source content, in
   50-page batches, using the same conservative starter policy.
 - All matching **unambiguous online registered target installations**,
@@ -354,6 +365,22 @@ semantics, external/unverified or ambiguous installations, and changes
 made during a long scan remain outside a complete-coverage claim. The
 normal manifest/formatter and starter/identity checks still apply; old
 hostname matches alone never become typed relationships.
+
+A normal batch gives each source **up to five minutes**, including
+destination profiles. Enter one explicit QID in `items` to retry a slow
+source with the remaining run budget; `limit=1` alone is not a retry.
+There is no checkpoint. Retries start over. Keep the `revisit` list even
+when advancing the cursor. A nonempty full run with no completed source
+fails after producing its report. Completing a scan with zero links is fine.
+
+During ID listing, add up the 50-ID batches needed per namespace. Even
+with zero network latency and the first request free, N fetches require
+at least (N − 1) × 1.25 seconds. If this no longer fits, stop listing
+and report `size` without fetching those claims. This is a time lower
+bound, **not** a link count. Neither site-wide page totals nor maximum
+item IDs reliably count entities. Small sources can still hit the
+`source-deadline` during slow requests or long URL enumerations.
+Both cases are incomplete, not evidence that a link is missing.
 
 A run-wide 40-minute external-request admission deadline (25-second
 per-request maximum, shortened at deadline) leaves time within the one-hour

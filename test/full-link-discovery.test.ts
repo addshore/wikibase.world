@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtemp,writeFile,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { captureFullRelationshipSource, createRelationshipTransport } from '../src/rewrite/relationship-capture.js';
+import { batchSourceBudgetMs, fullRunBudgetMs, captureFullRelationshipSource, createRelationshipTransport } from '../src/rewrite/relationship-capture.js';
 import { auditWikiLinks } from '../src/rewrite/link-audit.js';
 import { selectLinkCandidates } from '../src/rewrite/link-candidates.js';
 import { parseOptions, runLinkDiscovery, runRelationshipCli } from '../src/rewrite/cli/discover-links.js';
@@ -121,9 +121,11 @@ test('late 429, repeating cursor and failed destination profile retain partial o
         const coverage=capture.fullCoverage!;
         if(stop==='429'){
             assert.equal(coverage.stopped,'http-429');
-            assert.equal(coverage.entities['wikibase-item'].rows,1);
+            assert.equal(coverage.entities['wikibase-item'].listed,1);
+            assert.equal(coverage.entities['wikibase-item'].rows,0);
             assert.equal(coverage.rendered.https.status,'incomplete');
-            assert.ok(capture.source.entities?.Q1);
+            assert.ok(!m.calls.some(u=>u.searchParams.get('action')==='wbgetentities'));
+            await assert.rejects(captureFullRelationshipSource(targets[0],registry,m.ask),/throttled/);
             assert.ok(!m.calls.some(u=>u.searchParams.get('list')==='exturlusage'));
         }else if(stop==='bad-token'){
             assert.equal(coverage.entities['wikibase-item'].status,'incomplete');
@@ -266,4 +268,185 @@ test('a local MediaInfo repository can be a file/category destination, not an It
     const foreign=await captureFullRelationshipSource(src,registry,createRelationshipTransport(mock,async()=>{}));
     assert.equal(foreign.complete,false);
     assert.equal(foreign.targets.length,0);
+});
+
+test('large first source is deferred before claims, but remains a usable target for the next wiki',async t=>{
+    let now=1000000;
+    t.mock.method(Date,'now',()=>now);
+    const requests:URL[]=[];
+    let pages=0;
+    const get:typeof fetch=async input=>{
+        const u=new URL(String(input)),q=u.searchParams;
+        requests.push(u);
+        if(q.get('meta')==='siteinfo')return Response.json(siteinfo(u.origin));
+        if(q.get('list')==='allpages'){
+            const ns=Number(q.get('apnamespace'));
+            if(u.origin===src.baseUrl){
+                assert.equal(ns,122);
+                const start=pages++*500;
+                return Response.json({query:{allpages:Array.from({length:500},(_,i)=>({ns,title:'Property:P'+(start+i+1)}))},
+                    continue:{apcontinue:'batch-'+pages,continue:'-||'}});
+            }
+            return Response.json({query:{allpages:ns===120?[{ns,title:'Item:Q1'}]:[]}});
+        }
+        if(q.get('action')==='wbgetentities')return Response.json({entities:{
+            Q1:item('Q1',{P1:[statement(src.baseUrl+'/entity/Q15')]}),
+        }});
+        if(q.get('list')==='exturlusage')return Response.json({query:{exturlusage:[]}});
+        return new Response('',{status:404});
+    };
+    const ask=createRelationshipTransport(get,async delay=>{now+=delay;},now+fullRunBudgetMs);
+    const report=await runLinkDiscovery(parseOptions(['--limit=2','--write']),{
+        registry:async()=>world,claims:async ids=>world.filter(r=>ids.includes(r.id)),
+        capture:async()=>{throw Error('No sampling');},
+        fullCapture:(site,sites)=>captureFullRelationshipSource(site,sites,ask),
+    });
+    assert.deepEqual(report.incomplete,['Q100']);
+    assert.deepEqual(report.revisit,['Q100']);
+    assert.deepEqual(report.completed,['Q101']);
+    assert.deepEqual(report.eligibleAllowlistKeys,['Q101:P55:Q100']);
+    const c=report.evidence[0].fullCoverage!;
+    assert.equal(c.stopped,'size');
+    assert.equal(c.budget?.limitMs,300000);
+    assert.equal(c.budget?.elapsedMs,27500);
+    assert.equal(c.budget?.minFetchMs,273750);
+    assert.equal(c.entities['wikibase-property'].listed,11000);
+    assert.equal(c.entities['wikibase-property'].rows,0);
+    assert.equal(pages,22);
+    assert.equal(requests.filter(u=>u.origin===src.baseUrl).length,23);
+    assert.equal(requests.filter(u=>u.searchParams.get('action')==='wbgetentities').length,1);
+});
+
+test('source timeouts stop URL pagination, not the next source; global deadline still wins',async t=>{
+    let now=1000000;
+    t.mock.method(Date,'now',()=>now);
+    const calls:number[]=[];
+    const get:typeof fetch=async input=>{
+        calls.push(now);
+        const u=new URL(String(input)),q=u.searchParams;
+        if(q.get('meta')==='siteinfo')return Response.json(siteinfo(u.origin));
+        assert.equal(q.get('list'),'exturlusage');
+        return Response.json({query:{exturlusage:[]},...(u.origin===src.baseUrl&&{
+            continue:{eucontinue:'next-'+calls.length,continue:'-||'},
+        })});
+    };
+    const runEnd=now+fullRunBudgetMs;
+    const ask=createRelationshipTransport(get,async delay=>{now+=delay;},runEnd);
+    const onlyPages={communityLinks:true,dataLinks:false};
+    const first=await captureFullRelationshipSource(src,registry,ask,onlyPages);
+    assert.equal(first.fullCoverage?.stopped,'source-deadline');
+    assert.equal(first.complete,false);
+    assert.equal(calls.length,batchSourceBudgetMs/1250);
+    const second=await captureFullRelationshipSource(targets[0],registry,ask,onlyPages);
+    assert.ok(second.complete);
+    assert.ok(calls.every((time,i)=>!i||time-calls[i-1]>=1250));
+    now=runEnd-1000;
+    const final=await captureFullRelationshipSource(targets[1],registry,ask,onlyPages,fullRunBudgetMs,runEnd);
+    assert.equal(final.fullCoverage?.stopped,'deadline');
+    assert.equal(final.fullCoverage?.budget?.limitMs,1000);
+    assert.equal(final.complete,false);
+});
+
+test('a 429 during claim fetching retains earlier evidence and prevents further requests',async()=>{
+    const get:typeof fetch=async input=>{
+        const u=new URL(String(input)),q=u.searchParams;
+        if(q.get('meta')==='siteinfo')return Response.json(siteinfo(u.origin));
+        if(q.get('list')==='allpages'){
+            const ns=Number(q.get('apnamespace'));
+            return Response.json({query:{allpages:ns===120?Array.from({length:51},(_,i)=>({ns,title:'Item:Q'+(i+1)})):[]}});
+        }
+        if(q.get('ids')==='Q51')return new Response('',{status:429});
+        return Response.json({entities:Object.fromEntries(q.get('ids')!.split('|').map(id=>[id,item(id)]))});
+    };
+    const ask=createRelationshipTransport(get,async()=>{});
+    const result=await captureFullRelationshipSource(src,registry,ask);
+    assert.equal(result.complete,false);
+    assert.equal(result.fullCoverage?.stopped,'http-429');
+    assert.equal(result.fullCoverage?.entities['wikibase-item'].rows,50);
+    assert.ok(result.source.entities?.Q1);
+    await assert.rejects(captureFullRelationshipSource(targets[0],registry,ask),/throttled/);
+});
+
+test('CLI fails if all selected sources were incomplete or held, not at the end of the cursor',async t=>{
+    const dir=await mkdtemp(join(tmpdir(),'no-link-progress-'));
+    t.after(()=>rm(dir,{recursive:true,force:true}));
+    const filename=join(dir,'fixture.json');
+    const capture=await captureFullRelationshipSource(src,registry,scripted('429').ask);
+    await writeFile(filename,JSON.stringify({registry:world,claims:world,captures:{[src.id]:capture}}));
+    const oldExit=process.exitCode;
+    t.after(()=>{process.exitCode=oldExit;});
+    t.mock.method(console,'log',()=>{});
+    t.mock.method(console,'error',()=>{});
+    const result=await runRelationshipCli(['--items=Q100,Q101','--fixture='+filename]);
+    assert.deepEqual(result.incomplete,['Q100']);
+    assert.deepEqual(result.held,['Q101']);
+    assert.equal(process.exitCode,1);
+    process.exitCode=0;
+    const empty=await runRelationshipCli(['--after=Q999','--fixture='+filename]);
+    assert.deepEqual(empty.selected,[]);
+    assert.equal(process.exitCode,0);
+});
+
+function indexedMock(problem?:'missing'|'loop'|'changed'|'ambiguous'|'truncated'){
+    const calls:URL[]=[];
+    const mock:typeof fetch=async input=>{
+        const url=new URL(String(input)),q=url.searchParams;
+        calls.push(url);
+        if(q.get('meta')==='siteinfo')return Response.json(siteinfo(url.origin));
+        if(url.pathname.includes('manifest'))return new Response('',{status:404});
+        const props=[item('P1',{},'url'),item('P2',{},'url'),item('P3',{},'wikibase-item')];
+        if(q.get('list')==='allpages'){
+            assert.equal(q.get('apnamespace'),'122');
+            return Response.json({query:{allpages:props}});
+        }
+        if(q.get('list')==='exturlusage'){
+            assert.equal(q.get('eunamespace'),'0');
+            return Response.json({query:{exturlusage:[]}});
+        }
+        if(q.get('prop')==='linkshere'){
+            assert.equal(q.get('titles'),'Property:P1|Property:P2');
+            assert.equal(q.get('lhnamespace'),'120|122|146');
+            const more=q.has('lhcontinue');
+            const rows=more?[item('Q1'),item('L1')]:Array.from({length:50},(_,i)=>item('Q'+(i+1)));
+            if(problem==='ambiguous'&&more)rows[0].pageid++;
+            const pages=props.slice(0,problem==='missing'?1:2).map((p,i)=>i===Number(more)?{...p,linkshere:rows}:p);
+            return Response.json({query:{pages},batchcomplete:more&&problem!=='truncated',...((!more||problem==='loop')&&{continue:{lhcontinue:'next',continue:'-||'}})});
+        }
+        assert.equal(q.get('action'),'wbgetentities');
+        const ids=q.get('ids')!.split('|');
+        const entities=Object.fromEntries(ids.map(id=>{
+            const e=props.find(p=>p.id===id)??item(id,id==='Q1'?{P1:[statement(targets[0].baseUrl+'/entity/Q2')]}:{});
+            if(problem==='changed'&&id==='Q1')e.pageid++;
+            return [id,e];
+        }));
+        return Response.json({entities});
+    };
+    return {ask:createRelationshipTransport(mock,async()=>{}),calls};
+}
+
+test('property-first reads all backlink pages and deduplicates across properties; only confirmed statements qualify',async()=>{
+    const opts=parseOptions(['--items=Q100']);
+    assert.equal(opts.exhaustive,false);
+    assert.equal(parseOptions(['--exhaustive']).exhaustive,true);
+    assert.throws(()=>parseOptions(['--exhaustive','--legacy-pages=1','--items=Q100']));
+    const m=indexedMock();
+    const c=await captureFullRelationshipSource(src,registry,m.ask,opts);
+    assert.ok(c.complete,c.limitations.join(','));
+    assert.deepEqual(c.fullCoverage?.index,{status:'complete',properties:2,pages:2,rows:52,candidates:51});
+    const batches=m.calls.filter(u=>u.searchParams.has('ids')).map(u=>u.searchParams.get('ids')!.split('|').length);
+    assert.deepEqual(batches,[3,50,1]);
+    const audit=auditWikiLinks({sites:[c.source,...c.targets]},'site');
+    assert.deepEqual(selectLinkCandidates(audit,opts).candidates.map(v=>v.target),['Q101']);
+});
+
+test('missing backlink pages, repeated tokens and inconsistent identities cannot qualify for writes',async()=>{
+    const opts=parseOptions(['--items=Q100','--write']);
+    for(const issue of ['missing','loop','ambiguous','changed','truncated'] as const){
+        const m=indexedMock(issue);
+        const c=await captureFullRelationshipSource(src,registry,m.ask,opts);
+        assert.equal(c.complete,false,issue);
+        assert.equal(c.fullCoverage?.index?.status,'incomplete');
+        const report=await runLinkDiscovery(opts,{registry:async()=>world,claims:async()=>world,capture:async()=>c,fullCapture:async()=>c});
+        assert.deepEqual(report.eligibleAllowlistKeys,[]);
+    }
 });

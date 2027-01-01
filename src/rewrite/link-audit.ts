@@ -305,6 +305,14 @@ function declarations(p: Profile) {
     }
     return map;
 }
+/** Index candidates, not evidence. Do not narrow to known destination
+ * hosts: the audit must resolve the real value and installation first. */
+export function linkPropertyIds(site:LinkSite){
+    const declared=declarations(profile(site));
+    return Object.keys(site.entities??{}).filter(id=>id.startsWith('P')&&
+        (site.entities![id].datatype==='url'||declared.has(id)));
+}
+
 function expandFormatter(template:string, value:string): string|undefined {
     if(template.split('$1').length!==2)return undefined;
     const marker='WB_LINK_PLACEHOLDER';
