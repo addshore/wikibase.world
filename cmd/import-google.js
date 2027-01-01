@@ -12,6 +12,7 @@
  *   filter - Optional substring to filter domains
  */
 
+import { mirahezeSite } from '../src/online-inference.js';
 import { getJson } from 'serpapi';
 import { world } from '../src/world.js';
 import { queues } from '../src/general.js';
@@ -169,6 +170,7 @@ function setupEventFlow() {
     eventBus.register(GoogleEvents.DOMAIN_DISCOVERED, 'google:check-domain', ({ domain }) => {
         queues.four.add(async () => {
             // First check if already exists
+            if (mirahezeSite('https://' + domain)) return; // Dedicated provider import
             if (domainExistsInWorld(domain)) {
                 console.log(`   ⏭️ ${domain}: already exists`);
                 stats.existing++;

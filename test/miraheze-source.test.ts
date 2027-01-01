@@ -138,3 +138,18 @@ test('use a clean label, a hostname alias and source dates; never synthesize a s
     assert.deepEqual((planned.claims?.P13 as { qualifiers: unknown }).qualifiers, { P50: '2026-01-03' });
     assert.equal(candidate({ ...alpha, sitename: 'test' }, '2026-01-03').label, 'alpha.miraheze.org');
 });
+
+test('provider closure overrides a readable site even when siteinfo would look writable', async () => {
+    const closed = { ...alpha, closed: true };
+    const result = await run([closed], [recorded(alpha)], ['--write']);
+    assert.deepEqual(result.actions, ['closed']);
+    assert.deepEqual(result.visited, []);
+    assert.deepEqual(result.created, []);
+    const untracked = await run([closed], [], ['--write']);
+    assert.deepEqual(untracked.created, []);
+    assert.deepEqual(untracked.visited, []);
+    // If ManageWiki reports a closure after directory enumeration, abort.
+    await assert.rejects(readRepositories(async () => json({
+        wikiconfig: [{ ...configuration(alpha.dbname), closed: true }],
+    }), [alpha]), /Unexpected ManageWiki/);
+});

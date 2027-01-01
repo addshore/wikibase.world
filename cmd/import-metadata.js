@@ -12,6 +12,7 @@
  *   filter - Optional specific metadata ID to process
  */
 
+import { mirahezeSite } from '../src/online-inference.js';
 import { world } from '../src/world.js';
 import { queues } from '../src/general.js';
 import { checkOnlineAndWikibase } from '../src/site.js';
@@ -177,7 +178,7 @@ function setupEventFlow() {
             claims: {
                 P1: baseUrl,
                 P3: "Q10", // wikibase site
-                P13: 'Q54', // active
+                ...(!mirahezeSite(baseUrl) && { P13: 'Q54' }),
                 P53: data.id,
             }
         }, { summary: `Importing ${baseUrl} from https://wikibase-metadata.toolforge.org` });

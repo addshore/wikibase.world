@@ -1,3 +1,4 @@
+import { mirahezeSite } from '../online-inference.js';
 import { randomInt } from 'node:crypto';
 import type { ClaimValue, KnownWiki } from './model.js';
 import type { RawClaim } from './wikibase-reader.js';
@@ -71,7 +72,7 @@ export function planWikiClaimSyncs(
     if (mediaWikiVersion) {
         syncs.push({ property: 'P57', value: mediaWikiVersion, policy: 'single' });
     }
-    if (!wiki.statusItem) {
+    if (!wiki.statusItem && wiki.hostItem !== 'Q118' && !mirahezeSite(wiki.site)) {
         syncs.push({ property: 'P13', value: 'Q54', policy: 'include' });
     }
     return syncs;
