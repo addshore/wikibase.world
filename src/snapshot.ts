@@ -292,6 +292,24 @@ export function targetFromEntity(id: string, claims: Claims): TargetWiki | undef
     return { id, site: sites[0], claims };
 }
 
+/** Select the best P13 rank before interpreting values. A preferred unknown
+ * must not expose a stale normal-rank online statement. */
+export function snapshotAvailability(claims: Claims): 'eligible' | 'offline' | 'availability-review' {
+    const statuses = claims.P13;
+    if (statuses === undefined) return 'eligible';
+    if (!Array.isArray(statuses) || statuses.some(c => !['preferred', 'normal', 'deprecated'].includes(c?.rank ?? ''))) {
+        return 'availability-review';
+    }
+    const preferred = statuses.filter(c => c.rank === 'preferred');
+    const current = preferred.length ? preferred : statuses.filter(c => c.rank === 'normal');
+    if (!current.length) return 'eligible'; // No current availability recorded.
+    const ids = new Set(current.map(c => c.mainsnak?.snaktype === 'value' ? record(valueOf(c)).id : undefined));
+    if (ids.size !== 1) return 'availability-review';
+    if (ids.has('Q57') || ids.has('Q72')) return 'offline'; // Permanently or indefinitely.
+    if (ids.has('Q54') || ids.has('Q1345')) return 'eligible'; // Online or read-only.
+    return 'availability-review';
+}
+
 /** Enumerate existing item pages without SPARQL, excluding redirects. */
 export async function discoverItemIds(
     api: URL,

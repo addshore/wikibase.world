@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { discoverItemIds, loadTargets, RepositoryNotDetected, scrapeSnapshot } from '../src/snapshot.js';
+import { discoverItemIds, loadTargets, RepositoryNotDetected, scrapeSnapshot, snapshotAvailability } from '../src/snapshot.js';
 import { createSnapshotWriter, prepareSnapshotWrite, selectSnapshotWriteClaims } from '../src/snapshot-write.js';
 import { publicSnapshotFetch } from '../src/snapshot-network.js';
 
@@ -23,15 +23,26 @@ export async function runSnapshotCli(argv: string[], fixture?: { fetch: typeof f
     let successes = 0;
     let failed = 0;
     let skipped = 0;
+    let offline = 0;
+    let review = 0;
     let written = 0;
     const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
     for (let i = 0; i < ids.length; i += 25) {
         const batch = ids.slice(i, i + 25);
-        const targets = await loadTargets(api, batch, get);
-        for (const id of batch.filter(id => !targets.some(t => t.id === id))) {
+        const candidates = await loadTargets(api, batch, get);
+        for (const id of batch.filter(id => !candidates.some(t => t.id === id))) {
             skipped++;
             console.log(JSON.stringify({ id, status: 'ineligible', reason: 'Missing, not a Wikibase, or ambiguous site URL' }));
         }
+        const targets = candidates.filter(({ id, site, claims }) => {
+            const status = snapshotAvailability(claims);
+            if (status === 'eligible') return true;
+            if (status === 'offline') offline++;
+            else review++;
+            const reason = status === 'offline' ? 'Marked offline on Wikibase World' : 'Conflicting or unknown P13 availability';
+            console.log(JSON.stringify({ id, site, status, reason }));
+            return false;
+        });
         // Fetch only four sites at a time; writes remain serialized.
         for (let j = 0; j < targets.length; j += 4) {
             const group = targets.slice(j, j + 4);
@@ -63,7 +74,7 @@ export async function runSnapshotCli(argv: string[], fixture?: { fetch: typeof f
             }
         }
     }
-    console.error(JSON.stringify({ inspected: ids.length, successes, failed, skipped, written }));
-    if (!successes) process.exitCode = 1;
+    console.error(JSON.stringify({ inspected: ids.length, successes, failed, skipped, offline, review, written }));
+    if (!successes && offline !== ids.length) process.exitCode = 1;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await runSnapshotCli(process.argv.slice(2));

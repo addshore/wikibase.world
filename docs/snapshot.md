@@ -32,6 +32,14 @@ It reads current claims using the Action API (`wbgetentities`), requiring an
 item describing a Wikibase (P3) and one unambiguous, non-deprecated P1 URL.
 No SPARQL endpoint or credentials are involved in dry-run mode.
 
+For both selections, the same registry read checks P13 (availability) **before**
+contacting a site. Preferred statements win over normal; deprecated ones are ignored.
+Online and read-only wikis stay eligible, as do sites with no current status.
+The report separates permanently or indefinitely offline sites (`offline`)
+from conflicting or unrecognised statuses (`availability-review`). Neither group
+is contacted or edited. A selection consisting entirely of offline sites is a
+successful no-op. Snapshots never change availability.
+
 External wiki requests allow only public HTTP(S) addresses, pin DNS resolutions, and follow only same-host redirects. For each wiki, it finds the likely Action API path without following a
 cross-host redirect or falling back from a nested installation to another
 wiki on the host. It requests `siteinfo` (general, statistics, namespaces),
