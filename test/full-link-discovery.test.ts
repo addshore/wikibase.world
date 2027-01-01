@@ -39,6 +39,7 @@ function scripted(stop?:'429'|'bad-token'|'target-failure'){
         if(u.pathname.includes('manifest'))return new Response('',{status:404});
         if(stop==='target-failure'&&u.origin===targets[0].baseUrl)return new Response('',{status:503});
         assert.equal(u.pathname,'/w/api.php');
+        if(q.get('prop')==='iwlinks')return Response.json({batchcomplete:true});
         if(q.get('meta')==='siteinfo')return Response.json(siteinfo(u.origin));
         if(q.get('list')==='allpages'){
             assert.equal(u.origin,src.baseUrl);assert.equal(q.get('aplimit'),'500');
@@ -193,6 +194,7 @@ test('full collector reuses the Wikidata profile for HTTPS twins without request
         assert.ok([src.baseUrl,wd.baseUrl].includes(url.origin));
         if(url.pathname.includes('manifest'))return new Response('',{status:404});
         assert.equal(url.pathname,'/w/api.php');
+        if(q.get('prop')==='iwlinks')return Response.json({batchcomplete:true});
         if(q.get('meta')==='siteinfo')return Response.json(siteinfo(url.origin));
         if(q.get('list')==='allpages'){
             const ns=Number(q.get('apnamespace'));
@@ -244,6 +246,7 @@ test('a local MediaInfo repository can be a file/category destination, not an It
             assert.equal(q.get('meta'),'siteinfo');
             return Response.json(repo);
         }
+        if(q.get('prop')==='iwlinks')return Response.json({batchcomplete:true});
         if(q.get('meta')==='siteinfo')return Response.json(siteinfo(src.baseUrl));
         if(q.get('list')==='allpages'){
             const ns=Number(q.get('apnamespace'));
@@ -278,6 +281,7 @@ test('large first source is deferred before claims, but remains a usable target 
     const get:typeof fetch=async input=>{
         const u=new URL(String(input)),q=u.searchParams;
         requests.push(u);
+        if(q.get('prop')==='iwlinks')return Response.json({batchcomplete:true});
         if(q.get('meta')==='siteinfo')return Response.json(siteinfo(u.origin));
         if(q.get('list')==='allpages'){
             const ns=Number(q.get('apnamespace'));
@@ -324,6 +328,7 @@ test('source timeouts stop URL pagination, not the next source; global deadline 
     const get:typeof fetch=async input=>{
         calls.push(now);
         const u=new URL(String(input)),q=u.searchParams;
+        if(q.get('prop')==='iwlinks')return Response.json({batchcomplete:true});
         if(q.get('meta')==='siteinfo')return Response.json(siteinfo(u.origin));
         assert.equal(q.get('list'),'exturlusage');
         return Response.json({query:{exturlusage:[]},...(u.origin===src.baseUrl&&{
@@ -350,6 +355,7 @@ test('source timeouts stop URL pagination, not the next source; global deadline 
 test('a 429 during claim fetching retains earlier evidence and prevents further requests',async()=>{
     const get:typeof fetch=async input=>{
         const u=new URL(String(input)),q=u.searchParams;
+        if(q.get('prop')==='iwlinks')return Response.json({batchcomplete:true});
         if(q.get('meta')==='siteinfo')return Response.json(siteinfo(u.origin));
         if(q.get('list')==='allpages'){
             const ns=Number(q.get('apnamespace'));
@@ -392,6 +398,7 @@ function indexedMock(problem?:'missing'|'loop'|'changed'|'ambiguous'|'truncated'
     const mock:typeof fetch=async input=>{
         const url=new URL(String(input)),q=url.searchParams;
         calls.push(url);
+        if(q.get('prop')==='iwlinks')return Response.json({batchcomplete:true});
         if(q.get('meta')==='siteinfo')return Response.json(siteinfo(url.origin));
         if(url.pathname.includes('manifest'))return new Response('',{status:404});
         const props=[item('P1',{},'url'),item('P2',{},'url'),item('P3',{},'wikibase-item')];
@@ -514,4 +521,72 @@ test('historical Cloud IDs and host claims conservatively slow custom domains wi
         claim({id:'Q118'}),claim({id:'Q8'}),
     ]}}]).online[0];
     assert.equal(linkRequestInterval(ambiguous),1250);
+});
+
+test('full discovery resolves interwiki page links, deduplicates explicit URLs, and discovers nonstandard script path',async()=>{
+    const commons={id:'Q2',baseUrl:'https://commons.wikimedia.org',lastrevid:3};
+    const wd={id:'Q1',baseUrl:'https://www.wikidata.org',lastrevid:4};
+    const file=commons.baseUrl+'/w/index.php?title=File:Dictionary.djvu&page=289';
+    const mapped=wd.baseUrl+'/wiki/Item:Q7';
+    const seen:URL[]=[];
+    const mock:typeof fetch=async input=>{
+        const u=new URL(String(input)),q=u.searchParams;
+        seen.push(u);
+        if(u.origin===src.baseUrl){
+            if(u.pathname==='/w/api.php'||u.pathname==='/api.php')return new Response('',{status:404});
+            if(u.pathname==='/')return new Response('',{status:301,headers:{Location:'/wiki/Main_Page'}});
+            if(u.pathname==='/wiki/Main_Page')return new Response('<link rel="EditURI" type="application/rsd+xml" href="/dt/api.php?action=rsd">');
+            assert.equal(u.pathname,'/dt/api.php');
+        }
+        if(q.get('meta')==='siteinfo'){
+            const profile=siteinfo(u.origin);
+            if(u.origin===src.baseUrl)profile.query.general.scriptpath='/dt';
+            if(u.origin===commons.baseUrl)Object.assign(profile.query.namespaces,{'6':{id:6,name:'File'}});
+            return Response.json(profile);
+        }
+        if(q.get('list')==='exturlusage')return Response.json({query:{exturlusage:q.get('euprotocol')==='https'?[{ns:0,pageid:1,title:'Main Page',url:file}]:[]}});
+        if(q.get('prop')==='iwlinks'){
+            const row={ns:0,pageid:1,title:'Main Page'};
+            const more=q.has('iwcontinue');
+            return Response.json({batchcomplete:more,query:{pages:[{...row,iwlinks:[{prefix:'wikidata',url:mapped,title:'Item:Q7'},{prefix:'commons',url:file,title:'File:Dictionary.djvu'}]}]},
+                ...(!more&&{continue:{iwcontinue:'next',gapcontinue:'Main Page',continue:'gapcontinue||'}})});
+        }
+        throw Error('unexpected request '+u.href);
+    };
+    const c=await captureFullRelationshipSource(src,[src,wd,commons],createRelationshipTransport(mock,async()=>{}),{dataLinks:false,communityLinks:true});
+    assert.equal(c.complete,true);
+    assert.equal(c.fullCoverage?.rendered.interwiki.pages,2);
+    assert.equal(c.source.rendered?.length,2);
+    assert.equal(c.source.rendered?.find(r=>r.url===mapped)?.capture,'interwiki');
+    const selection=selectLinkCandidates(auditWikiLinks({sites:[c.source,...c.targets]},'site'),{dataLinks:false,communityLinks:true});
+    assert.equal(selection.included.community,2);
+    assert.ok(selection.candidates.find(x=>x.target==='Q1')?.support[0].methods.includes('interwiki'));
+    assert.ok(seen.some(u=>u.pathname==='/dt/api.php'&&u.searchParams.get('meta')==='siteinfo'));
+    const fixtureWorld=[src,wd,commons].map(r=>({id:r.id,lastrevid:r.lastrevid,claims:{P1:[claim(r.baseUrl)],P3:[claim({id:'Q10'})],P13:[claim({id:'Q54'})]}}));
+    const dir=await mkdtemp(join(tmpdir(),'interwiki-cli-'));
+    try{
+        const filename=join(dir,'fixture.json');
+        await writeFile(filename,JSON.stringify({registry:fixtureWorld,claims:fixtureWorld,schema:{dataProperty:'P55',communityProperty:'P79'},captures:{[src.id]:c}}));
+        const saved=console.log;
+        console.log=()=>{};
+        try{
+            const report=await runRelationshipCli(['--items=Q100','--data-links=false','--fixture='+filename]);
+            assert.equal(report.summary.communityPairs,2);
+            assert.equal(report.proposals.find(p=>p.target==='Q1')?.sourceApi,src.baseUrl+'/dt/api.php');
+        }finally{console.log=saved;}
+    }finally{await rm(dir,{recursive:true,force:true});}
+
+});
+
+test('homepage fallback refuses cross-origin or HTTPS downgrade at every redirect hop',async()=>{
+    for(const location of ['https://other.example/wiki/Main_Page','http://source.example/wiki/Main_Page']){
+        const requests:URL[]=[];
+        const mock:typeof fetch=async input=>{
+            const u=new URL(String(input));requests.push(u);
+            if(u.pathname==='/')return new Response('',{status:301,headers:{Location:location}});
+            return new Response('',{status:404});
+        };
+        await assert.rejects(captureFullRelationshipSource(src,registry,createRelationshipTransport(mock,async()=>{})),/API discovery tried/);
+        assert.deepEqual(requests.map(u=>u.pathname),['/w/api.php','/api.php','/']);
+    }
 });

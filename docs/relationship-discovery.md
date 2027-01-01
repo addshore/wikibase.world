@@ -430,3 +430,25 @@ shard summaries. Re-running failed jobs uses the original plan and fresh
 guards; duplicate additions are not written again. A full sweep may span
 many hours and is not a promise to finish sites that exceed budgets or
 throttle. No counts, deletion or inference from missing links are written.
+
+### Nonstandard Action API paths and interwiki links
+
+The full link job first tries /w/api.php and /api.php. If neither is a verified
+local repository it reads the registered site's homepage once to discover the
+MediaWiki EditURI. It accepts a public same-origin HTTPS script path and
+rechecks the advertised server, script path and entity namespace models. It
+never sends requests to an arbitrary advertised host. This handles DataTrek's
+/dt/api.php without a per-wiki override.
+
+Namespace-zero pages can also use interwiki markup (e.g. [[wikidata:Q624005]]).
+The full scan resolves these links using generator=allpages and prop=iwlinks
+with iwprop=url, respecting continuation, throttling and the same time budget.
+It treats the returned URL as ordinary page evidence, not entity statement
+support, and applies the existing starter filtering. A page/URL already found
+through exturlusage is not counted twice. For interwiki-only page evidence the
+reference uses the source page's iwlinks API response, since Special:LinkSearch
+only shows ordinary external URLs. Interwiki coverage is recorded separately.
+
+On a verified installation, links to File pages via its advertised index.php
+script (including a positive page selector for scanned documents) are also
+recognized. Arbitrary query routes, actions and non-File titles remain held.

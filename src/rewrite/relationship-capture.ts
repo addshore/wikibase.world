@@ -50,10 +50,10 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
     const interval=(site:RegistrySite)=>Math.max(linkRequestInterval(site)*(linkRequestInterval(site)===1250?pacingMultiplier:1),recovered429?1250:0);
     const request = async (site:RegistrySite,endpoint:URL,params?:Params,sourceDeadlineMs?:number):Promise<Obj>=>{
         const root=new URL(site.baseUrl);
-        const url=new URL(endpoint);
+        let url=new URL(endpoint);
         validateSnapshotUrl(url);
         if(root.origin!==url.origin||url.protocol!=='https:'||url.username||url.password||url.port||
-            !['/w/api.php','/api.php','/w/rest.php/wikibase-manifest/v0/manifest','/rest.php/wikibase-manifest/v0/manifest'].includes(url.pathname)){
+            !(url.pathname==='/'&&!params||/^\/(?:[A-Za-z0-9_-]+\/)*(?:api\.php|rest\.php\/wikibase-manifest\/v0\/manifest)$/.test(url.pathname))){
             throw new CaptureError('unsafe or unregistered API endpoint');
         }
         const service=linkRequestInterval(site)===1250?'wikibase.cloud':root.hostname;
@@ -67,6 +67,8 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
         const cacheKey=params?.action==='query'&&params.meta==='siteinfo'?site.id+'|'+url.href:undefined;
         if(cacheKey&&siteinfo.has(cacheKey))return siteinfo.get(cacheKey)!;
         const backoff=new Metadata429Backoff();
+        const homepage=url.pathname==='/'&&!params;
+        let redirects=0;
         let response:Response;
         for(;;){
             // Pace globally, including transitions between custom domains
@@ -80,10 +82,19 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
             lastInterval=interval(site);
             const timeout=Math.min(25_000,end-lastRequest);
             try{
-                response=await get(url,{headers:{'User-Agent':agent},redirect:'error',signal:AbortSignal.timeout(timeout)});
+                response=await get(url,{headers:{'User-Agent':agent},redirect:homepage?'manual':'error',signal:AbortSignal.timeout(timeout)});
             }catch(error){
                 if(Date.now()>=end)throw expired();
                 throw error;
+            }
+            if(homepage&&[301,302,303,307,308].includes(response.status)){
+                const location=response.headers.get('Location');
+                if(!location||redirects++>=3)throw new CaptureError('homepage redirect limit');
+                const next=new URL(location,url);
+                validateSnapshotUrl(next);
+                if(next.origin!==root.origin)throw new CaptureError('homepage redirect leaves registered origin');
+                url=next;
+                continue;
             }
             if(response.status!==429)break;
             recovered429=true;
@@ -105,6 +116,8 @@ export function createRelationshipTransport(get: typeof fetch = publicSnapshotFe
         if(Date.now()>=end)throw expired();
         if(response.status!==200)throw new CaptureError('API HTTP '+response.status);
         if(response.url&&new URL(response.url).origin!==root.origin)throw new CaptureError('unexpected response origin');
+        // Only the registered HTTPS root may be read as HTML, for EditURI discovery.
+        if(homepage)return {html:await response.text(),link:response.headers.get('Link'),finalUrl:response.url||url.href};
         const payload=obj(await response.json());
         if(Date.now()>=end)throw expired();
         if(payload.error||payload.warnings)throw new CaptureError('API error or warning');
@@ -134,7 +147,27 @@ async function profile(site:RegistrySite,ask:Requester,role:'source'|'destinatio
     const root=new URL(site.baseUrl);
     const paths=['/w/api.php','/api.php'];
     let last:unknown;
-    for(const path of paths){
+    for(let i=0;i<=2;i++){
+        if(i===2){
+            // Standard endpoints failed. The wiki homepage advertises its real
+            // script location via EditURI. Never follow an arbitrary advertised host.
+            try{
+                const page=await ask(site,new URL('/',root));
+                const href=String(page.link??'').match(/<([^>]+)>;\s*rel="EditURI"/i)?.[1]??
+                    String(page.html??'').match(/<link\b[^>]*rel="EditURI"[^>]*href="([^"]+)"/i)?.[1];
+                if(!href)break;
+                const advertised=new URL(href.replace(/&amp;/g,'&'),String(page.finalUrl));
+                if(advertised.origin!==root.origin||advertised.hash||advertised.username||advertised.password||
+                    !/^\/(?:[A-Za-z0-9_-]+\/)*api\.php$/.test(advertised.pathname)||
+                    paths.includes(advertised.pathname))break;
+                paths.push(advertised.pathname);
+            }catch(error){
+                if(error instanceof CaptureError&&/429|deadline|throttled/.test(error.message))throw error;
+                break;
+            }
+        }
+        const path=paths[i];
+
         const api=new URL(path,root);
         try{
             const data=await ask(site,api,{action:'query',meta:'siteinfo',siprop:'general|namespaces'});
@@ -156,7 +189,7 @@ async function profile(site:RegistrySite,ask:Requester,role:'source'|'destinatio
             if(error instanceof CaptureError&&/429|deadline|throttled/.test(error.message))throw error;
         }
     }
-    throw new CaptureError(safeReason(last));
+    throw new CaptureError('API discovery tried '+paths.join(', ')+': '+safeReason(last));
 }
 
 function idForTitle(title:string,namespace:Obj):string|undefined{
@@ -854,6 +887,55 @@ export async function captureFullRelationshipSource(
             }
             phase.status='complete';
         }catch(error){phase.reason=failed('rendered '+protocol,error);}
+    }
+    if(modes.communityLinks&&scannedNamespaces.includes('0')&&!models.includes(String(p.namespaces['0']?.defaultcontentmodel))&&p.namespaces['0']?.defaultcontentmodel!=='EntitySchema'){
+        const phase=coverage.rendered.interwiki=newFullPhase();
+        if(!coverage.stopped){
+            // exturlusage omits internal MediaWiki interwiki markup. Resolve
+            // via the local wiki, rather than guessing prefix/destination.
+            // Only main namespace page links are eligible, never entity JSON.
+            try{
+                const seen=new Set<string>();
+                let continuation:Params|undefined={};
+                const existing=new Set(p.site.rendered.map(row=>row.pageid+'|'+row.url));
+                while(continuation){
+                    const data=await ask(source,p.api,{action:'query',generator:'allpages',gapnamespace:'0',
+                        gaplimit:'50',gapfilterredir:'nonredirects',prop:'iwlinks',iwprop:'url',iwlimit:'500',...continuation});
+                    const query=obj(data.query);
+                    if(query.pages!==undefined&&!Array.isArray(query.pages))throw new CaptureError('invalid interwiki page enumeration');
+                    for(const raw of arr(query.pages)){
+                        const page=obj(raw);
+                        if(page.ns!==0||typeof page.title!=='string'||!Number.isSafeInteger(page.pageid)||Number(page.pageid)<1||
+                            (page.iwlinks!==undefined&&!Array.isArray(page.iwlinks)))throw new CaptureError('invalid interwiki page');
+                        for(const entry of arr(page.iwlinks)){
+                            const link=obj(entry);
+                            if(typeof link.url!=='string'||typeof link.prefix!=='string'||typeof link.title!=='string')
+                                throw new CaptureError('invalid interwiki link');
+                            phase.rows++;
+                            // iwlinks returns content interwiki links, not langlinks.
+                            // Only resolved HTTP(S) URLs can be relationship evidence.
+                            if(!/^https?:\/\//i.test(link.url))continue;
+                            const key=page.pageid+'|'+link.url;
+                            if(existing.has(key))continue;
+                            existing.add(key);
+                            p.site.rendered.push({title:page.title,ns:0,pageid:Number(page.pageid),url:link.url,capture:'interwiki'});
+                        }
+                    }
+                    phase.pages++;
+                    if(!data.continue){
+                        if(data.batchcomplete!==true)throw new CaptureError('truncated interwiki response');
+                        break;
+                    }
+                    const token=obj(data.continue),key=JSON.stringify(token);
+                    if(typeof token.continue!=='string'||!Object.keys(token).some(k=>k==='gapcontinue'||k==='iwcontinue')||
+                        Object.entries(token).some(([k,v])=>!['continue','gapcontinue','iwcontinue'].includes(k)||typeof v!=='string')||seen.has(key))
+                        throw new CaptureError('unexpected or repeating interwiki continuation');
+                    seen.add(key);
+                    continuation=token as Params;
+                }
+                phase.status='complete';
+            }catch(error){phase.reason=failed('interwiki',error);}
+        }else phase.reason='scan stopped';
     }
     if(modes.communityLinks){
         if(!coverage.stopped){

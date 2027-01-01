@@ -118,6 +118,20 @@ function targetInProfile(p: Profile, u: URL, raw: string): Target | undefined {
         }
         return undefined;
     }
+    // MediaWiki's advertised script directory supports canonical File: page
+    // links even when a scan-page selector is present (Commons DjVu/PDF).
+    // Keep this intentionally narrow: no arbitrary action, redirect, or title.
+    if(p.valid&&p.api&&u.origin===p.base.origin&&u.pathname===p.api.pathname.replace(/api\.php$/,'index.php')&&
+        u.searchParams.getAll('title').length===1&&!u.hash&&
+        [...u.searchParams.keys()].every(k=>k==='title'||k==='page')&&
+        u.searchParams.getAll('page').length<=1&&(!u.searchParams.has('page')||/^[1-9]\d*$/.test(u.searchParams.get('page')!))){
+        const title=u.searchParams.get('title')!.replace(/_/g,' ');
+        const file=p.namespaces.get(6);
+        if(file&&[file.name,file.canonical].some(name=>name&&title.toLowerCase().startsWith(name.toLowerCase()+':'))&&
+            title.slice(title.indexOf(':')+1).trim()&&!/[\\\u0000-\u001f\u007f]/.test(title)&&!/:\/\//.test(title)){
+            return {kind:'page',site:p.site.id,evidence:'advertised MediaWiki File page script route'};
+        }
+    }
     if (p.article && (u.origin === p.base.origin||articleTwin)) {
         const [prefix,suffix] = p.article.split('$1');
         if (u.pathname.startsWith(prefix) && (!suffix || u.pathname.endsWith(suffix))) {

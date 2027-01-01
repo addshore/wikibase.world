@@ -435,3 +435,22 @@ test('mixed direct-property and property entity formatters still recognize one u
     assert.equal(result.links[0].evidence[0].alternatives?.length,2);
     assert.equal(selectLinkCandidates(result,{dataLinks:true,communityLinks:true}).candidates[0].support.length,1);
 });
+
+test('verified File index script routes admit scan page selectors, never arbitrary query actions',()=>{
+    const {a,b}=example();
+    const query=b.siteinfo!.query as {namespaces:Record<string,unknown>};
+    query.namespaces['6']={id:6,name:'File',canonical:'File'};
+    const good=B+'/w/index.php?title=File:Dictionary.djvu&page=289';
+    const bad=[
+        B+'/other/index.php?title=File:Dictionary.djvu&page=289',
+        good+'&action=delete',good+'&title=File:X.jpg',good+'&page=3',
+        B+'/w/index.php?title=File:Dictionary.djvu&page=0',
+        B+'/w/index.php?title=Item:Q7',B+'/w/index.php?title=File:'
+    ];
+    a.entities!.Q1=entity('Q1',{P1:[good,...bad].map((v,i)=>statement('P1','url',v,'s'+i))});
+    a.rendered=[{title:'Main Page',ns:0,pageid:1,url:good}];
+    const audit=auditWikiLinks({sites:[a,b]},'site');
+    const selected=selectLinkCandidates(audit,{dataLinks:true,communityLinks:true});
+    assert.deepEqual(selected.included,{data:1,community:1});
+    assert.deepEqual(selected.candidates.map(c=>c.support.length),[1,1]);
+});

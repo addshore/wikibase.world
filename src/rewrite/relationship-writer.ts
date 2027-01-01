@@ -102,7 +102,10 @@ function references(p:Proposal,property:string) {
         return api.href+'?'+params;
     };
     const urls=new Set<string>();
-    if(!data&&path&&p.targetRoot){
+    if(!data&&support.methods.includes('interwiki')){
+        const params=new URLSearchParams({action:'query',pageids:String(support.sourcePageId),prop:'iwlinks',iwprop:'url',iwlimit:'max',format:'json'});
+        urls.add(api.href+'?'+params);
+    }else if(!data&&path&&p.targetRoot){
         let target:URL;
         try { target=new URL(p.targetRoot); } catch { return; }
         if(target.origin!==p.targetRoot||target.protocol!=='https:')return;
