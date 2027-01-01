@@ -16,7 +16,7 @@ on:
         default: ''
         type: string
       write:
-        description: Add verified P53 links only (no new entities)
+        description: "Write edits (off = dry run): link existing items only"
         default: false
         type: boolean
 

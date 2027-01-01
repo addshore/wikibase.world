@@ -43,7 +43,7 @@ on:
         default: ''
         type: string
       write:
-        description: Apply changes to Wikibase World (otherwise dry-run)
+        description: "Write edits (off = dry run): sync existing items"
         required: false
         default: false
         type: boolean
